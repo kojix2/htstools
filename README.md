@@ -20,7 +20,7 @@ This application will, given a VCF file containing SNP locations, output for eac
 ### Usage
 `snp-pileup <vcf file> <output file> <sequence files...>`
 
-Usage of snp-pileup requires a VCF file and one (or multiple) sequence files containing DNA. The sequence files should be in the BAM format, and both the VCF and all sequence files must be sorted.
+Usage of snp-pileup requires a VCF file and one (or multiple) sequence files containing DNA. The sequence files should be in the BAM format and must be sorted. VCF records must be sorted by position within each chromosome, but the chromosomes themselves may appear in any order.
 
 ### Parameters
 Here is a list of all parameters `snp-pileup` accepts and information about what they do. Some of them, such as `-q`, `-Q`, `-A`, and `-x`, are the same as their equivalent in `samtools mpileup`, and are used the same way.
@@ -30,7 +30,7 @@ This option will enable counting reads that are not properly paired.
 * `-d, --max-depth=DEPTH`
 This option will set the maximum number of reads per position&mdash;after `DEPTH` many reads, no more reads will be counted. Default is 4000.
 * `-p, --progress`
-This option will display a progress bar displaying the percentage of SNPs completed. This option requires the program to run through the VCF file an extra time (to count it); as such it is not recommended for use with large VCF files.
+This option will display a progress bar displaying the percentage of SNPs completed.
 * `-P, --pseudo-snps=MULTIPLE"
 This option will insert a record every `MULTIPLE` positions that will count how many bases are at that position, even if there is no SNP already there.
 * `-q, --min-map-quality=QUALITY`

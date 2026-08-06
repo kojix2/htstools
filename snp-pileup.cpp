@@ -12,7 +12,7 @@ static struct argp_option options[] = {
 	{"min-map-quality", 'q', "QUALITY", 0, "Sets the minimum threshold for mapping quality. Default is 0."},
 	{"min-read-counts", 'r', "READS", 0, "Comma separated list of minimum read counts for a position to be output. Default is 0."},
 	{"max-depth", 'd',"DEPTH", 0, "Sets the maximum depth. Default is 4000."},
-	{"progress", 'p', 0, 0, "Show a progress bar. WARNING: requires additional time to calculate number of SNPs, and will take longer than normal."},
+	{"progress", 'p', 0, 0, "Show a progress bar."},
 	{"pseudo-snps", 'P', "MULTIPLE", 0, "Every MULTIPLE positions, if there is no SNP, insert a blank record with the total count at the position."},
 	{"verbose", 'v', 0, 0, "Show detailed messages."},
 	{ 0 }
@@ -155,22 +155,11 @@ static int vcf_chr_to_bam(char * chromosome, char ** bam_chrs, int32_t n_targets
 	return -1;
 }
 
-uint64_t get_snp_count(char * file) {
-	uint64_t count = 0;
-	// load vcf file
-	bcf_srs_t * vcfReader = bcf_sr_init();
-	if (!bcf_sr_add_reader(vcfReader, file)) {
-		printf("Failed to read VCF file: %s\n", bcf_sr_strerror(vcfReader->errnum));
-		return 1;
-	}
-	while ( bcf_sr_next_line(vcfReader))
-	{
-		count++;
-	}
-
-	bcf_sr_destroy(vcfReader);
-	return count;
-}
+struct snp_info {
+	hts_pos_t pos;
+	char ref;
+	char alt;
+};
 
 void print_output(arguments arguments, string str, FILE * fp) {
 	fputs(str.c_str(), fp);
@@ -209,15 +198,6 @@ int program_main(arguments arguments) {
 		return 1;
 	}
 	bcf_hdr_t * vcfHdr = vcfReader->readers[0].header;
-
-	uint64_t count = 0;
-	if (arguments.progress) {
-		printf("Calculating SNP count...");
-		cout.flush();
-		count = get_snp_count(arguments.args[0]);
-		printf("done.\n");
-		cout.flush();
-	}
 
 	// construct data to pass to pileup engine
 	mplp_aux_t **data;
@@ -282,6 +262,41 @@ int program_main(arguments arguments) {
 		}
 	}
 
+	// Group SNPs by the BAM reference sequence order. VCF records may use a
+	// different chromosome order, but positions within each chromosome must
+	// still be sorted.
+	vector<vector<snp_info> > snps_by_target(hdr->n_targets);
+	uint64_t count = 0;
+	while (bcf_sr_next_line(vcfReader)) {
+		bcf1_t * line = vcfReader->readers[0].buffer[0];
+		if (line->n_allele != 2 || strlen(line->d.allele[0]) != 1 || strlen(line->d.allele[1]) != 1) {
+			continue;
+		}
+
+		char * chromosome = (char*) vcfHdr->id[BCF_DT_CTG][line->rid].key;
+		int vcf_tid = vcf_chr_to_bam(chromosome, hdr->target_name, hdr->n_targets);
+		if (vcf_tid < 0) {
+			if (arguments.verbose) {
+				printf("Skipping VCF record %s:%lld because the reference sequence is not present in the BAM files.\n",
+					chromosome, (long long) line->pos + 1);
+			}
+			continue;
+		}
+
+		vector<snp_info> & target_snps = snps_by_target[vcf_tid];
+		if (!target_snps.empty() && line->pos < target_snps.back().pos) {
+			printf("VCF records for reference sequence %s are not sorted by position: position %lld appears after position %lld.\n",
+				chromosome, (long long) line->pos + 1, (long long) target_snps.back().pos + 1);
+			bcf_sr_destroy(vcfReader);
+			return 1;
+		}
+
+		snp_info snp = { line->pos, line->d.allele[0][0], line->d.allele[1][0] };
+		target_snps.push_back(snp);
+		count++;
+	}
+	bcf_sr_destroy(vcfReader);
+
 	// start pileup engine
 	iter = bam_mplp_init(n, mplp_func, (void**)data);
 	if (!arguments.ignore_overlaps) {
@@ -340,180 +355,177 @@ int program_main(arguments arguments) {
 
 	// go through it
 	int ret;
-	int tid, pos, vcf_tid;
+	int tid, pos;
 	vector<file_info> f_info = vector<file_info>();
 	bool first = true;
 	uint64_t current_count = 0;
 	float last_progress = 100.0;
 	bool have_snpped = false;
-	while ( bcf_sr_next_line(vcfReader) ) {
-		bcf1_t *line = vcfReader->readers[0].buffer[0];
-		vcf_tid = vcf_chr_to_bam((char*) vcfHdr->id[BCF_DT_CTG][line->rid].key, hdr->target_name, hdr->n_targets);
-		current_count++;
+	for (int vcf_tid = 0; vcf_tid < hdr->n_targets; ++vcf_tid) {
+		for (size_t snp_index = 0; snp_index < snps_by_target[vcf_tid].size(); ++snp_index) {
+			const snp_info &snp = snps_by_target[vcf_tid][snp_index];
+			current_count++;
 
-//		printf("hi\n");
-		float progress = ((float)current_count/count);
-		if (arguments.progress && (int)(last_progress*100) != (int)(progress*100)) {
-			int barWidth = 70;
+			float progress = count == 0 ? 1.0 : ((float)current_count / count);
+			if (arguments.progress && (int)(last_progress * 100) != (int)(progress * 100)) {
+				int barWidth = 70;
 
-			cout << "[";
-			int pos = barWidth * progress;
-			for (int i = 0; i < barWidth; ++i) {
-				if (i < pos) cout << "=";
-				else if (i == pos) cout << ">";
-				else cout << " ";
+				cout << "[";
+				int progress_pos = barWidth * progress;
+				for (int progress_index = 0; progress_index < barWidth; ++progress_index) {
+					if (progress_index < progress_pos)
+						cout << "=";
+					else if (progress_index == progress_pos)
+						cout << ">";
+					else
+						cout << " ";
+				}
+				cout << "] " << int(progress * 100.0) << " %\r";
+				cout.flush();
+
+				last_progress = progress;
 			}
-			cout << "] " << int(progress * 100.0) << " %\r";
-			cout.flush();
-
-			last_progress = progress;
-		}
-		if (line->n_allele != 2 || strlen(line->d.allele[0]) != 1 || strlen(line->d.allele[1]) != 1) {
-			continue;
-		}
-		//printf("vcf: chrom %s, pos %d, id %s, ref %s, alt %s\n", vcfHdr->id[BCF_DT_CTG][line->rid].key, line->pos + 1, line->d.id, line->d.allele[0], line->d.allele[1]);
-		if (!first && tid > vcf_tid) {
-			// keep going...
-			continue;
-		}
-		if (!first && tid == vcf_tid && line->pos < pos) {
-			//printf("line->pos < pos, skipping\n");
-			continue;
-		}
-		while ( (ret=bam_mplp_auto(iter, &tid, &pos, n_plp, plp)) > 0) {
-			if (first) {
-				first = false;
-			}
-			//printf("position %d, chr %s, n_plp %d, file %d\n", pos + 1, hdr->target_name[tid], n_plp[i], i);
-			have_snpped = false;
-			if (vcf_tid > tid) {
-				// snp's tid comes after where I am at
-				// skip ahead
+			if (!first && tid > vcf_tid) {
 				continue;
 			}
-			if (tid == vcf_tid && pos == line->pos) {
-				// we found what we're looking for!
-				// output it to the file
-				bool is_not_zero = false;
-				bool fails_min = false;
-				for (i = 0; i < n; ++i) {
-					// this is once for each file
-					file_info this_file = file_info();
-					this_file.refs = 0;
-					this_file.alts = 0;
-					this_file.errors = 0;
-					this_file.deletions = 0;
-					if (n_plp[i] >= arguments.min_read_counts[i]) {
-						for (int j = 0; j < n_plp[i]; ++j) {
-							const bam_pileup1_t *p = plp[i] + j;
-							int c = p->qpos < p->b->core.l_qseq
-								? bam_get_qual(p->b)[p->qpos]
-								: 0;
-							if (c == 0) {
-								continue; // no
+			if (!first && tid == vcf_tid && snp.pos < pos) {
+				continue;
+			}
+			while ((ret = bam_mplp_auto(iter, &tid, &pos, n_plp, plp)) > 0) {
+				if (first) {
+					first = false;
+				}
+				// printf("position %d, chr %s, n_plp %d, file %d\n", pos + 1, hdr->target_name[tid], n_plp[i], i);
+				have_snpped = false;
+				if (vcf_tid > tid) {
+					// snp's tid comes after where I am at
+					// skip ahead
+					continue;
+				}
+				if (tid == vcf_tid && pos == snp.pos) {
+					// we found what we're looking for!
+					// output it to the file
+					bool is_not_zero = false;
+					bool fails_min = false;
+					for (i = 0; i < n; ++i) {
+						// this is once for each file
+						file_info this_file = file_info();
+						this_file.refs = 0;
+						this_file.alts = 0;
+						this_file.errors = 0;
+						this_file.deletions = 0;
+						if (n_plp[i] >= arguments.min_read_counts[i]) {
+							for (int j = 0; j < n_plp[i]; ++j) {
+								const bam_pileup1_t *p = plp[i] + j;
+								int c = p->qpos < p->b->core.l_qseq
+											? bam_get_qual(p->b)[p->qpos]
+											: 0;
+								if (c == 0) {
+									continue; // no
+								}
+								if (c < arguments.min_base_quality) {
+									continue; // skip anything with quality below threshold
+								}
+								// this is once for each nucleotide
+								if (p->is_del) {
+									this_file.deletions++;
+								} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.ref) {
+									this_file.refs++;
+								} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.alt) {
+									this_file.alts++;
+								} else {
+									this_file.errors++;
+								}
 							}
-							if (c < arguments.min_base_quality) {
-								continue; // skip anything with quality below threshold
-							}
-							// this is once for each nucleotide
-							if (p->is_del) {
-								this_file.deletions++;
-							} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == line->d.allele[0][0]) {
+						} else {
+							fails_min = true;
+						}
+						if (this_file.refs != 0 || this_file.alts != 0 || this_file.errors != 0) {
+							is_not_zero = true;
+						}
+						f_info.push_back(this_file);
+					}
+					if (is_not_zero && !fails_min) {
+						output.str("");
+						output.clear();
+						output << hdr->target_name[tid];
+						output << ",";
+						output << (snp.pos + 1);
+						output << ",";
+						output << snp.ref;
+						output << ",";
+						output << snp.alt;
+						for (i = 0; i < n; i++) {
+							output << ",";
+							output << f_info[i].refs;
+							output << ",";
+							output << f_info[i].alts;
+							output << ",";
+							output << f_info[i].errors;
+							output << ",";
+							output << f_info[i].deletions;
+						}
+						output << "\n";
+						(arguments.outFunc)(arguments, output.str(), output_file);
+					}
+					f_info.clear();
+					have_snpped = true;
+					break;
+				}
+				if (arguments.pseudo_snps && !have_snpped && (((pos + 1) % arguments.pseudo_snps) == 0)) {
+					bool is_not_zero = false;
+					bool fails_min = false;
+					for (i = 0; i < n; i++) {
+						file_info this_file = file_info();
+						this_file.refs = 0;
+						this_file.alts = 0;
+						this_file.errors = 0;
+						this_file.deletions = 0;
+						if (n_plp[i] >= arguments.min_read_counts[i]) {
+							for (int j = 0; j < n_plp[i]; ++j) {
+								const bam_pileup1_t *p = plp[i] + j;
+								int c = p->qpos < p->b->core.l_qseq
+											? bam_get_qual(p->b)[p->qpos]
+											: 0;
+								if (c == 0) {
+									continue; // no
+								}
+								if (c < arguments.min_base_quality) {
+									continue; // skip anything with quality below threshold
+								}
 								this_file.refs++;
-							} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == line->d.allele[1][0]) {
-								this_file.alts++;
-							} else {
-								this_file.errors++;
 							}
+						} else {
+							fails_min = true;
 						}
-					} else {
-						fails_min = true;
-					}
-					if (this_file.refs != 0 || this_file.alts != 0 || this_file.errors != 0) {
-						is_not_zero = true;
-					}
-					f_info.push_back(this_file);
-				}
-				if (is_not_zero && !fails_min) {
-					output.str("");
-					output.clear();
-					output << hdr->target_name[tid];
-					output << ",";
-					output << (line->pos + 1);
-					output << ",";
-					output << line->d.allele[0][0];
-					output << ",";
-					output << line->d.allele[1][0];
-					for (i = 0; i < n; i++) {
-						output << ",";
-						output << f_info[i].refs;
-						output << ",";
-						output << f_info[i].alts;
-						output << ",";
-						output << f_info[i].errors;
-						output << ",";
-						output << f_info[i].deletions;
-					}
-					output << "\n";
-					(arguments.outFunc)(arguments, output.str(), output_file);
-				}
-				f_info.clear();
-				have_snpped = true;
-				break;
-			}
-			if (arguments.pseudo_snps && !have_snpped && (((pos + 1) % arguments.pseudo_snps) == 0)) {
-				bool is_not_zero = false;
-				bool fails_min = false;
-				for (i = 0; i < n; i++) {
-					file_info this_file = file_info();
-					this_file.refs = 0;
-					this_file.alts = 0;
-					this_file.errors = 0;
-					this_file.deletions = 0;
-					if (n_plp[i] >= arguments.min_read_counts[i]) {
-						for (int j = 0; j < n_plp[i]; ++j) {
-							const bam_pileup1_t *p = plp[i] + j;
-							int c = p->qpos < p->b->core.l_qseq
-								? bam_get_qual(p->b)[p->qpos]
-								: 0;
-							if (c == 0) {
-								continue; // no
-							}
-							if (c < arguments.min_base_quality) {
-								continue; // skip anything with quality below threshold
-							}
-							this_file.refs++;
+						if (this_file.refs != 0) {
+							is_not_zero = true;
 						}
-					} else {
-						fails_min = true;
+						f_info.push_back(this_file);
 					}
-					if (this_file.refs != 0) {
-						is_not_zero = true;
-					}
-					f_info.push_back(this_file);
-				}
-				// add a pseudo snp!
-				if (is_not_zero && !fails_min) {
-					output.str("");
-					output.clear();
-					output << hdr->target_name[tid];
-					output << ",";
-					output << (pos + 1);
-					output << ",.,.";
-					for (i = 0; i < n; i++) {
+					// add a pseudo snp!
+					if (is_not_zero && !fails_min) {
+						output.str("");
+						output.clear();
+						output << hdr->target_name[tid];
 						output << ",";
-						output << f_info[i].refs;
-						output << ",0,0,0";
+						output << (pos + 1);
+						output << ",.,.";
+						for (i = 0; i < n; i++) {
+							output << ",";
+							output << f_info[i].refs;
+							output << ",0,0,0";
+						}
+						output << "\n";
+						(arguments.outFunc)(arguments, output.str(), output_file);
 					}
-					output << "\n";
-					(arguments.outFunc)(arguments, output.str(), output_file);
+					f_info.clear();
 				}
-				f_info.clear();
-			}
-			if (tid > vcf_tid || (tid == vcf_tid && pos > line->pos)) {
-				// we missed it, go to the next one
-				//printf("i'm at %d, vcf is at %d\n", tid, vcf_tid);
-				break;
+				if (tid > vcf_tid || (tid == vcf_tid && pos > snp.pos)) {
+					// we missed it, go to the next one
+					// printf("i'm at %d, vcf is at %d\n", tid, vcf_tid);
+					break;
+				}
 			}
 		}
 	}
