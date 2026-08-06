@@ -1,28 +1,70 @@
 #include "snp-pileup.h"
 
 #include <argp.h>
+#include <cstdarg>
 #include <cctype>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
 
-static char args_doc[] = "<vcf file> <output file> <sequence files...>";
+static char args_doc[] = "VCF OUTPUT ALIGNMENT...";
+
+static char program_doc[] =
+	"Count reference and alternate alleles at SNP positions from a VCF file "
+	"and one or more coordinate-sorted BAM or CRAM files."
+	"\v"
+	"Arguments:\n"
+	"  VCF        Input VCF file containing the SNP positions to count.\n"
+	"  OUTPUT     Output CSV file.\n"
+	"  ALIGNMENT  Input BAM or CRAM file. At least one is required.\n"
+	"\n"
+	"Examples:\n"
+	"  snp-pileup variants.vcf counts.csv normal.bam tumor.bam\n"
+	"  snp-pileup -R reference.fa variants.vcf counts.csv sample.cram";
+
+enum { OPT_USAGE = 1000 };
 
 static struct argp_option options[] = {
-	{"count-orphans", 'A', 0, 0, "Do not discard anomalous read pairs.", 0},
-	{"gzip", 'g', 0, 0, "Compresses the output file with BGZF.", 0},
-	{"ignore-overlaps", 'x', 0, 0, "Disable read-pair overlap detection.", 0},
-	{"min-base-quality", 'Q', "QUALITY", 0, "Sets the minimum threshold for base quality. Base quality 0 is excluded unless overlap detection is disabled with -x. Default is 0.", 0},
-	{"min-map-quality", 'q', "QUALITY", 0, "Sets the minimum threshold for mapping quality. Default is 0.", 0},
-	{"min-read-counts", 'r', "READS", 0, "Comma separated list of minimum read counts for a position to be output. Default is 0.", 0},
-	{"max-depth", 'd',"DEPTH", 0, "Sets the maximum depth. Default is 4000.", 0},
-	{"progress", 'p', 0, 0, "Show a progress bar.", 0},
-	{"pseudo-snps", 'P', "MULTIPLE", 0, "Every MULTIPLE positions, if there is no SNP, insert a blank record with the total count at the position.", 0},
-	{"reference", 'R', "FASTA", 0, "Reference FASTA for CRAM input. Ignored for BAM input.", 0},
-	{"verbose", 'v', 0, 0, "Show detailed messages.", 0},
+	{0, 0, 0, OPTION_DOC, "Input and output:", 1},
+	{"gzip", 'g', 0, 0, "Write BGZF-compressed output and add the .gz suffix.", 1},
+	{"reference", 'R', "FASTA", 0, "Use FASTA to decode CRAM input. This option is not used for BAM input.", 1},
+
+	{0, 0, 0, OPTION_DOC, "Read filtering:", 2},
+	{"count-orphans", 'A', 0, 0, "Include reads from anomalous pairs.", 2},
+	{"ignore-overlaps", 'x', 0, 0, "Disable read-pair overlap detection.", 2},
+	{"min-base-quality", 'Q', "QUALITY", 0, "Require at least this base quality. Quality 0 is excluded unless -x is used. Default: 0.", 2},
+	{"min-map-quality", 'q', "QUALITY", 0, "Require at least this mapping quality. Default: 0.", 2},
+
+	{0, 0, 0, OPTION_DOC, "Pileup and output selection:", 3},
+	{"max-depth", 'd', "DEPTH", 0, "Process at most DEPTH reads per position and input file. Default: 4000.", 3},
+	{"min-read-counts", 'r', "READS", 0, "Require these comma-separated read counts for the input files. Default: 0 for each file.", 3},
+	{"pseudo-snps", 'P', "MULTIPLE", 0, "Add a blank record with the total count every MULTIPLE positions when no SNP is present.", 3},
+
+	{0, 0, 0, OPTION_DOC, "Reporting:", 4},
+	{"progress", 'p', 0, 0, "Show a progress bar.", 4},
+	{"verbose", 'v', 0, 0, "Show detailed messages.", 4},
+
+	{0, 0, 0, OPTION_DOC, "Help:", 5},
+	{"help", '?', 0, 0, "Show this help and exit.", 5},
+	{"usage", OPT_USAGE, 0, 0, "Show a short usage message and exit.", 5},
 	{0, 0, 0, 0, 0, 0}
 };
+
+static const unsigned argument_error_help_flags =
+	ARGP_HELP_SHORT_USAGE | ARGP_HELP_LONG | ARGP_HELP_DOC | ARGP_HELP_BUG_ADDR | ARGP_HELP_EXIT_ERR;
+
+static void argument_error(struct argp_state * state, const char * format, ...) {
+	FILE * stream = state->err_stream ? state->err_stream : stderr;
+	fprintf(stream, "%s: ", state->name);
+	va_list arguments;
+	va_start(arguments, format);
+	vfprintf(stream, format, arguments);
+	va_end(arguments);
+	fputs("\n\n", stream);
+	argp_state_help(state, stream, argument_error_help_flags);
+	exit(argp_err_exit_status ? argp_err_exit_status : EXIT_FAILURE);
+}
 
 static int parse_integer_option(char * value, int minimum, const char * option, struct argp_state * state) {
 	errno = 0;
@@ -30,7 +72,7 @@ static int parse_integer_option(char * value, int minimum, const char * option, 
 	long parsed = strtol(value, &end, 10);
 	if (errno == ERANGE || end == value || *end != '\0' || parsed > INT_MAX || parsed < minimum) {
 		const char * requirement = minimum == 0 ? "a non-negative integer" : "a positive integer";
-		argp_error(state, "%s must be %s, not '%s'", option, requirement, value);
+		argument_error(state, "%s must be %s, not '%s'", option, requirement, value);
 		return minimum;
 	}
 	return (int) parsed;
@@ -58,7 +100,7 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 
 	case 'R':
 		if (arguments->reference_path) {
-			argp_error(state, "--reference may only be specified once");
+			argument_error(state, "--reference may only be specified once");
 			break;
 		}
 		arguments->reference_path = arg;
@@ -70,7 +112,7 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 
 	case 'r': {
 		if (!arguments->min_read_counts.empty()) {
-			argp_error(state, "--min-read-counts may only be specified once");
+			argument_error(state, "--min-read-counts may only be specified once");
 			break;
 		}
 		char * token = arg;
@@ -99,20 +141,35 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 		arguments->verbose = true;
 		break;
 
+	case '?':
+		argp_state_help(state, state->out_stream, ARGP_HELP_STD_HELP);
+		exit(EXIT_SUCCESS);
+
+	case OPT_USAGE:
+		argp_state_help(state, state->out_stream, ARGP_HELP_USAGE);
+		exit(EXIT_SUCCESS);
+
 	case ARGP_KEY_ARG:
 		arguments->args.push_back(arg);
 		break;
 
 	case ARGP_KEY_END:
 		if (state->arg_num < 3) {
-			// Not enough arguments.
-			argp_usage (state);
+			if (state->arg_num == 0) {
+				argument_error(state, "missing VCF input file");
+			} else if (state->arg_num == 1) {
+				argument_error(state, "missing output file");
+			} else {
+				argument_error(state, "at least one BAM or CRAM input file is required");
+			}
 		}
 		{
 			size_t sequence_file_count = state->arg_num - 2;
 			if (arguments->min_read_counts.size() > sequence_file_count) {
-				argp_error(state, "--min-read-counts has %zu values, but only %zu sequence file(s) were provided",
-					arguments->min_read_counts.size(), sequence_file_count);
+				argument_error(state, "--min-read-counts has %zu values, but only %zu alignment %s %s provided",
+					arguments->min_read_counts.size(), sequence_file_count,
+					sequence_file_count == 1 ? "file" : "files",
+					sequence_file_count == 1 ? "was" : "were");
 			}
 			arguments->min_read_counts.resize(sequence_file_count, 0);
 		}
@@ -124,7 +181,7 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 	return 0;
 }
 
-static struct argp argp = {options, parse_opt, args_doc, 0, 0, 0, 0};
+static struct argp argp = {options, parse_opt, args_doc, program_doc, 0, 0, 0};
 
 static int mplp_func(void *data, bam1_t *b) {
 	// it seems to me that this function is run once every read, and lets you control if the read should be skipped or not
@@ -719,6 +776,10 @@ int program_main(arguments arguments) {
 }
 
 int main(int argc, char ** argv) {
+	if (!getenv("ARGP_HELP_FMT")) {
+		setenv("ARGP_HELP_FMT", "opt-doc-col=36,rmargin=80", 0);
+	}
+
 	struct arguments arguments;
 
 	arguments.args = vector<char *>();
@@ -735,7 +796,14 @@ int main(int argc, char ** argv) {
 	arguments.reference_path = NULL;
 	arguments.verbose = false;
 
-	argp_parse (&argp, argc, argv, 0, 0, &arguments);
+	error_t parse_result = argp_parse(&argp, argc, argv, ARGP_NO_EXIT | ARGP_NO_HELP, 0, &arguments);
+	if (parse_result != 0) {
+		fputc('\n', stderr);
+		argp_help(&argp, stderr,
+			ARGP_HELP_SHORT_USAGE | ARGP_HELP_LONG | ARGP_HELP_DOC | ARGP_HELP_BUG_ADDR,
+			argv[0]);
+		return argp_err_exit_status ? argp_err_exit_status : EXIT_FAILURE;
+	}
 
 	return program_main(arguments);
 }

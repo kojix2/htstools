@@ -74,7 +74,7 @@ assert_file_equals() {
 }
 
 assert_contains() {
-	if ! grep -F "$2" "$1" >/dev/null; then
+	if ! grep -F -e "$2" "$1" >/dev/null; then
 		echo "Expected '$2' in $1" >&2
 		return 1
 	fi
@@ -99,7 +99,9 @@ run_test() {
 	TEST_NAME=$1
 	TEST_FUNCTION=$2
 	TEST_INDEX=$((PASS_COUNT + FAIL_COUNT + 1))
-	if (set -e; "$TEST_FUNCTION"); then
+	(set -e; "$TEST_FUNCTION")
+	TEST_STATUS=$?
+	if [ "$TEST_STATUS" -eq 0 ]; then
 		PASS_COUNT=$((PASS_COUNT + 1))
 		printf 'ok %d - %s\n' "$TEST_INDEX" "$TEST_NAME"
 	else
@@ -422,11 +424,62 @@ EOF
 	make_bam "$D/input.sam" "$D/input.bam"
 
 	expect_failure "$BIN" --max-depth=-1 "$D/input.vcf" "$D/depth.csv" "$D/input.bam"
+	assert_contains "$CAPTURE_ERR" "--max-depth must be a non-negative integer, not '-1'"
+	assert_contains "$CAPTURE_ERR" "Usage:"
 	expect_failure "$BIN" --pseudo-snps=0 "$D/input.vcf" "$D/pseudo.csv" "$D/input.bam"
+	assert_contains "$CAPTURE_ERR" "--pseudo-snps must be a positive integer, not '0'"
+	assert_contains "$CAPTURE_ERR" "Usage:"
 	expect_failure "$BIN" --min-base-quality=nope "$D/input.vcf" "$D/quality.csv" "$D/input.bam"
+	assert_contains "$CAPTURE_ERR" "--min-base-quality must be a non-negative integer, not 'nope'"
+	assert_contains "$CAPTURE_ERR" "Usage:"
 	expect_failure "$BIN" -r1,2 "$D/input.vcf" "$D/counts.csv" "$D/input.bam"
+	assert_contains "$CAPTURE_ERR" "--min-read-counts has 2 values, but only 1 alignment file was provided"
+	assert_contains "$CAPTURE_ERR" "Usage:"
 	expect_failure "$BIN" -r1 -r2 "$D/input.vcf" "$D/repeated-counts.csv" "$D/input.bam"
+	assert_contains "$CAPTURE_ERR" "--min-read-counts may only be specified once"
+	assert_contains "$CAPTURE_ERR" "Usage:"
 	expect_failure "$BIN" -R "$REFERENCE" -R "$REFERENCE" "$D/input.vcf" "$D/repeated-reference.csv" "$D/input.bam"
+	assert_contains "$CAPTURE_ERR" "--reference may only be specified once"
+	assert_contains "$CAPTURE_ERR" "Usage:"
+}
+
+test_help_and_argument_errors() {
+	expect_success "$BIN" --help
+	assert_contains "$CAPTURE_OUT" "Usage:"
+	assert_contains "$CAPTURE_OUT" "VCF OUTPUT ALIGNMENT..."
+	assert_contains "$CAPTURE_OUT" "Input and output:"
+	assert_contains "$CAPTURE_OUT" "Read filtering:"
+	assert_contains "$CAPTURE_OUT" "Pileup and output selection:"
+	assert_contains "$CAPTURE_OUT" "Arguments:"
+	assert_contains "$CAPTURE_OUT" "Examples:"
+	if ! awk 'length($0) > 80 { exit 1 }' "$CAPTURE_OUT"; then
+		fail "--help contains a line longer than 80 characters"
+	fi
+	if [ -s "$CAPTURE_ERR" ]; then
+		fail "--help wrote unexpected text to stderr"
+	fi
+
+	expect_failure "$BIN" --definitely-invalid
+	assert_contains "$CAPTURE_ERR" "--definitely-invalid"
+	assert_contains "$CAPTURE_ERR" "Usage:"
+	assert_contains "$CAPTURE_ERR" "Input and output:"
+
+	expect_failure "$BIN"
+	assert_contains "$CAPTURE_ERR" "missing VCF input file"
+	assert_contains "$CAPTURE_ERR" "Usage:"
+
+	expect_failure "$BIN" input.vcf
+	assert_contains "$CAPTURE_ERR" "missing output file"
+	assert_contains "$CAPTURE_ERR" "Usage:"
+
+	expect_failure "$BIN" input.vcf output.csv
+	assert_contains "$CAPTURE_ERR" "at least one BAM or CRAM input file is required"
+	assert_contains "$CAPTURE_ERR" "Usage:"
+
+	expect_failure "$BIN" --reference
+	assert_contains "$CAPTURE_ERR" "--reference"
+	assert_contains "$CAPTURE_ERR" "requires an argument"
+	assert_contains "$CAPTURE_ERR" "Usage:"
 }
 
 test_corrupt_inputs_and_output_open_failure() {
@@ -484,6 +537,7 @@ run_test "deletion-only SNPs are emitted and reference skips are ignored" test_d
 run_test "CRAM reference handling and unchanged BAM behavior" test_cram_reference_and_bam_behavior
 run_test "mismatched BAM reference dictionaries fail" test_reference_dictionary_mismatch
 run_test "numeric and repeated command-line options are rejected" test_command_line_validation
+run_test "help is structured and argument errors include full help" test_help_and_argument_errors
 run_test "malformed input, truncated BAM, and output-open failures are reported" test_corrupt_inputs_and_output_open_failure
 
 TOTAL_COUNT=$((PASS_COUNT + FAIL_COUNT))
