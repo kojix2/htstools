@@ -20,7 +20,12 @@ This application will, given a VCF file containing SNP locations, output for eac
 ### Usage
 `snp-pileup <vcf file> <output file> <sequence files...>`
 
-Usage of snp-pileup requires a VCF file and one (or multiple) sequence files containing DNA. The sequence files should be in the BAM format and must be sorted. VCF records must be sorted by position within each chromosome, but the chromosomes themselves may appear in any order.
+Usage of snp-pileup requires a VCF file and one or more sorted BAM or CRAM files. CRAM input requires a reference FASTA specified with `-R` or `--reference`. The reference option is ignored for BAM input. VCF records must be sorted by position within each chromosome, but the chromosomes themselves may appear in any order.
+
+For CRAM input:
+```shell
+snp-pileup -R reference.fa <vcf file> <output file> <sequence files...>
+```
 
 ### Parameters
 Here is a list of all parameters `snp-pileup` accepts and information about what they do. Some of them, such as `-q`, `-Q`, `-A`, and `-x`, are the same as their equivalent in `samtools mpileup`, and are used the same way.
@@ -31,8 +36,10 @@ This option will enable counting reads that are not properly paired.
 This option will set the maximum number of reads per position&mdash;after `DEPTH` many reads, no more reads will be counted. Default is 4000.
 * `-p, --progress`
 This option will display a progress bar displaying the percentage of SNPs completed.
-* `-P, --pseudo-snps=MULTIPLE"
+* `-P, --pseudo-snps=MULTIPLE`
 This option will insert a record every `MULTIPLE` positions that will count how many bases are at that position, even if there is no SNP already there.
+* `-R, --reference=FASTA`
+This option sets the reference FASTA used to decode CRAM input. It is required when any sequence file is in CRAM format and is ignored for BAM input. The FASTA must match the reference used to create the CRAM file.
 * `-q, --min-map-quality=QUALITY`
 This option sets a minimum threshold for the mapping quality of a read. Reads with a mapping quality below `QUALITY` will be ignored. Default is 0.
 * `-Q, --min-base-quality=QUALITY`

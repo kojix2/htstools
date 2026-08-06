@@ -19,6 +19,7 @@ static struct argp_option options[] = {
 	{"max-depth", 'd',"DEPTH", 0, "Sets the maximum depth. Default is 4000."},
 	{"progress", 'p', 0, 0, "Show a progress bar."},
 	{"pseudo-snps", 'P', "MULTIPLE", 0, "Every MULTIPLE positions, if there is no SNP, insert a blank record with the total count at the position."},
+	{"reference", 'R', "FASTA", 0, "Reference FASTA for CRAM input. Ignored for BAM input."},
 	{"verbose", 'v', 0, 0, "Show detailed messages."},
 	{ 0 }
 };
@@ -53,6 +54,14 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 
 	case 'P':
 		arguments->pseudo_snps = parse_integer_option(arg, 1, "--pseudo-snps", state);
+		break;
+
+	case 'R':
+		if (arguments->reference_path) {
+			argp_error(state, "--reference may only be specified once");
+			break;
+		}
+		arguments->reference_path = arg;
 		break;
 
 	case 'p':
@@ -309,6 +318,19 @@ int program_main(arguments arguments) {
 			printf("Couldn't open sequence file %s! (%s)\n", arguments.args[i + 2], strerror(errno));
 			if (hclose(hfp) < 0) fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[i + 2]);
 			return 1;
+		}
+
+		if (fmt.format == cram) {
+			if (!arguments.reference_path) {
+				fprintf(stderr, "CRAM sequence file %s requires a reference FASTA specified with -R or --reference.\n",
+					arguments.args[i + 2]);
+				return 1;
+			}
+			if (hts_set_fai_filename(data[i]->fp, arguments.reference_path) < 0) {
+				fprintf(stderr, "Failed to load reference FASTA %s for CRAM sequence file %s.\n",
+					arguments.reference_path, arguments.args[i + 2]);
+				return 1;
+			}
 		}
 
 		if (hts_set_opt(data[i]->fp, CRAM_OPT_DECODE_MD, 0) < 0) {
@@ -701,6 +723,7 @@ int main(int argc, char ** argv) {
 	arguments.outFunc = print_output;
 	arguments.progress = false;
 	arguments.pseudo_snps = 0;
+	arguments.reference_path = NULL;
 	arguments.verbose = false;
 
 	argp_parse (&argp, argc, argv, 0, 0, &arguments);

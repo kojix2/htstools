@@ -45,6 +45,7 @@ struct arguments {
 	int max_depth;
 	bool progress;
 	int pseudo_snps;
+	char * reference_path;
 	bool verbose;
 	bool (*outFunc)(const arguments &, const string &, FILE *);
 };
