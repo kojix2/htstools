@@ -315,7 +315,7 @@ int program_main(arguments arguments) {
 	// check if output exists
 	FILE * test_output = fopen(fname.c_str(), "r");
 	if (test_output) {
-		printf("Output file %s already exists!\n", arguments.args[1]);
+		printf("Output file %s already exists!\n", fname.c_str());
 		fclose(test_output);
 		return 1;
 	}
@@ -323,6 +323,10 @@ int program_main(arguments arguments) {
 	FILE * output_file = NULL;
 	if (arguments.gzipped) {
 		arguments.gzippedPointer = bgzf_open(fname.c_str(), "w+");
+		if (!arguments.gzippedPointer) {
+			printf("Failed to open output file %s for writing: %s\n", fname.c_str(), strerror(errno));
+			return 1;
+		}
 	} else {
 		// open output file
 		output_file = fopen(fname.c_str(), "w+");
