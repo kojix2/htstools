@@ -397,6 +397,7 @@ int program_main(arguments arguments) {
 			if (n_plp[i] >= arguments.min_read_counts[i]) {
 				for (int j = 0; j < n_plp[i]; ++j) {
 					const bam_pileup1_t *p = plp[i] + j;
+					if (p->is_refskip) continue;
 					if (!passes_base_quality(p)) continue;
 					if (p->is_del) {
 						this_file.deletions++;
@@ -411,7 +412,7 @@ int program_main(arguments arguments) {
 			} else {
 				fails_min = true;
 			}
-			if (this_file.refs != 0 || this_file.alts != 0 || this_file.errors != 0) is_not_zero = true;
+			if (this_file.refs != 0 || this_file.alts != 0 || this_file.errors != 0 || this_file.deletions != 0) is_not_zero = true;
 			f_info.push_back(this_file);
 		}
 
