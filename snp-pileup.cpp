@@ -1,6 +1,10 @@
 #include "snp-pileup.h"
 
 #include <argp.h>
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
+#include <cstring>
 
 static char args_doc[] = "<vcf file> <output file> <sequence files...>";
 
@@ -18,6 +22,18 @@ static struct argp_option options[] = {
 	{ 0 }
 };
 
+static int parse_integer_option(char * value, int minimum, const char * option, struct argp_state * state) {
+	errno = 0;
+	char * end = NULL;
+	long parsed = strtol(value, &end, 10);
+	if (errno == ERANGE || end == value || *end != '\0' || parsed > INT_MAX || parsed < minimum) {
+		const char * requirement = minimum == 0 ? "a non-negative integer" : "a positive integer";
+		argp_error(state, "%s must be %s, not '%s'", option, requirement, value);
+		return minimum;
+	}
+	return (int) parsed;
+}
+
 static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 	struct arguments *arguments = (struct arguments*) state->input;
 
@@ -27,7 +43,7 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 		break;
 
 	case 'd':
-		arguments->max_depth = atoi(arg);
+		arguments->max_depth = parse_integer_option(arg, 0, "--max-depth", state);
 		break;
 
 	case 'g':
@@ -35,28 +51,34 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 		break;
 
 	case 'P':
-		arguments->pseudo_snps = atoi(arg);
+		arguments->pseudo_snps = parse_integer_option(arg, 1, "--pseudo-snps", state);
 		break;
 
 	case 'p':
 		arguments->progress = true;
 		break;
 
-	case 'r':
-		char * token;
-		token = strtok(arg, ",");
+	case 'r': {
+		if (!arguments->min_read_counts.empty()) {
+			argp_error(state, "--min-read-counts may only be specified once");
+			break;
+		}
+		char * token = arg;
 		while (token) {
-			arguments->min_read_counts.push_back(atoi(token));
-			token = strtok(NULL, ",");
+			char * comma = strchr(token, ',');
+			if (comma) *comma = '\0';
+			arguments->min_read_counts.push_back(parse_integer_option(token, 0, "--min-read-counts", state));
+			token = comma ? comma + 1 : NULL;
 		}
 		break;
+	}
 
 	case 'Q':
-		arguments->min_base_quality = atoi(arg);
+		arguments->min_base_quality = parse_integer_option(arg, 0, "--min-base-quality", state);
 		break;
 
 	case 'q':
-		arguments->min_map_quality = atoi(arg);
+		arguments->min_map_quality = parse_integer_option(arg, 0, "--min-map-quality", state);
 		break;
 
 	case 'x':
@@ -76,8 +98,13 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 			// Not enough arguments.
 			argp_usage (state);
 		}
-		for (int i = 0; i < state->arg_num - 2; i++) {
-			arguments->min_read_counts.push_back(0);
+		{
+			size_t sequence_file_count = state->arg_num - 2;
+			if (arguments->min_read_counts.size() > sequence_file_count) {
+				argp_error(state, "--min-read-counts has %zu values, but only %zu sequence file(s) were provided",
+					arguments->min_read_counts.size(), sequence_file_count);
+			}
+			arguments->min_read_counts.resize(sequence_file_count, 0);
 		}
 		break;
 
