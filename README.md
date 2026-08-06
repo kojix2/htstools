@@ -14,6 +14,23 @@ g++ -std=c++11 -I/path/htslib/include snp-pileup.cpp -L/path/htslib/lib -lhts -W
 ```
 when it is installed locally and `path` is the location where it is available. The other two tools `ppflag-fixer` and `dnafrags` can be compiled likewise.
 
+The included Makefile uses `pkg-config` to find HTSlib:
+
+```shell
+make
+```
+
+On systems where argp is a separate library, pass its compiler and linker
+flags with `ARGP_CPPFLAGS` and `ARGP_LDLIBS`.
+
+## Testing
+
+The integration tests require `samtools` in addition to the build dependencies.
+
+```shell
+make test
+```
+
 ## snp-pileup
 This application will, given a VCF file containing SNP locations, output for each SNP the counts of the reference nucleotide, alternative nucleotide, errors, and deletions.
 

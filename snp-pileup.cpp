@@ -10,18 +10,18 @@
 static char args_doc[] = "<vcf file> <output file> <sequence files...>";
 
 static struct argp_option options[] = {
-	{"count-orphans", 'A', 0, 0, "Do not discard anomalous read pairs."},
-	{"gzip", 'g', 0, 0, "Compresses the output file with BGZF."},
-	{"ignore-overlaps", 'x', 0, 0, "Disable read-pair overlap detection."},
-	{"min-base-quality", 'Q', "QUALITY", 0, "Sets the minimum threshold for base quality. Base quality 0 is excluded unless overlap detection is disabled with -x. Default is 0."},
-	{"min-map-quality", 'q', "QUALITY", 0, "Sets the minimum threshold for mapping quality. Default is 0."},
-	{"min-read-counts", 'r', "READS", 0, "Comma separated list of minimum read counts for a position to be output. Default is 0."},
-	{"max-depth", 'd',"DEPTH", 0, "Sets the maximum depth. Default is 4000."},
-	{"progress", 'p', 0, 0, "Show a progress bar."},
-	{"pseudo-snps", 'P', "MULTIPLE", 0, "Every MULTIPLE positions, if there is no SNP, insert a blank record with the total count at the position."},
-	{"reference", 'R', "FASTA", 0, "Reference FASTA for CRAM input. Ignored for BAM input."},
-	{"verbose", 'v', 0, 0, "Show detailed messages."},
-	{ 0 }
+	{"count-orphans", 'A', 0, 0, "Do not discard anomalous read pairs.", 0},
+	{"gzip", 'g', 0, 0, "Compresses the output file with BGZF.", 0},
+	{"ignore-overlaps", 'x', 0, 0, "Disable read-pair overlap detection.", 0},
+	{"min-base-quality", 'Q', "QUALITY", 0, "Sets the minimum threshold for base quality. Base quality 0 is excluded unless overlap detection is disabled with -x. Default is 0.", 0},
+	{"min-map-quality", 'q', "QUALITY", 0, "Sets the minimum threshold for mapping quality. Default is 0.", 0},
+	{"min-read-counts", 'r', "READS", 0, "Comma separated list of minimum read counts for a position to be output. Default is 0.", 0},
+	{"max-depth", 'd',"DEPTH", 0, "Sets the maximum depth. Default is 4000.", 0},
+	{"progress", 'p', 0, 0, "Show a progress bar.", 0},
+	{"pseudo-snps", 'P', "MULTIPLE", 0, "Every MULTIPLE positions, if there is no SNP, insert a blank record with the total count at the position.", 0},
+	{"reference", 'R', "FASTA", 0, "Reference FASTA for CRAM input. Ignored for BAM input.", 0},
+	{"verbose", 'v', 0, 0, "Show detailed messages.", 0},
+	{0, 0, 0, 0, 0, 0}
 };
 
 static int parse_integer_option(char * value, int minimum, const char * option, struct argp_state * state) {
@@ -124,7 +124,7 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 	return 0;
 }
 
-static struct argp argp = { options, parse_opt, args_doc, 0 };
+static struct argp argp = {options, parse_opt, args_doc, 0, 0, 0, 0};
 
 static int mplp_func(void *data, bam1_t *b) {
 	// it seems to me that this function is run once every read, and lets you control if the read should be skipped or not
@@ -195,6 +195,15 @@ static bool is_exact_snp(bcf1_t * record) {
 	return bcf_has_variant_types(record, VCF_SNP, bcf_match_exact) > 0;
 #else
 	return bcf_get_variant_types(record) == VCF_SNP;
+#endif
+}
+
+static int detect_format(hFILE * file, const char * filename, htsFormat * format) {
+#if defined(HTS_VERSION) && HTS_VERSION >= 101500
+	return hts_detect_format2(file, filename, format);
+#else
+	(void) filename;
+	return hts_detect_format(file, format);
 #endif
 }
 
@@ -301,7 +310,7 @@ int program_main(arguments arguments) {
 			return 1;
 		}
 
-		if (hts_detect_format2(hfp, arguments.args[i + 2], &fmt) < 0) {
+		if (detect_format(hfp, arguments.args[i + 2], &fmt) < 0) {
 			printf("Failed to detect the format of sequence file %s.\n", arguments.args[i + 2]);
 			if (hclose(hfp) < 0) fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[i + 2]);
 			return 1;
