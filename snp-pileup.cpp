@@ -127,7 +127,12 @@ static int mplp_func(void *data, bam1_t *b) {
 	do {
 		int has_ref;
 		ret = sam_read1(ma->fp, ma->h, b);
-		if (ret < 0) break;
+		if (ret < 0) {
+			// sam_read1 returns -1 at normal end-of-file and values below -1
+			// when the input cannot be read (for example, a truncated BAM).
+			if (ret < -1) ma->read_error = ret;
+			break;
+		}
 
 		if (b->core.flag & READ_FAILED_QUALITY_CHECKS || b->core.flag & READ_SECONDARY_ALIGNMENT || b->core.flag & READ_PCR_OPTICAL_DUPLICATE || b->core.flag & READ_UNMAPPED) {
 			skip = 1;
@@ -494,10 +499,24 @@ int program_main(arguments arguments) {
 
 	bool have_pileup = false;
 	bool pileup_finished = false;
+	bool pileup_failed = false;
+	int pileup_error = 0;
 	bool current_pileup_is_snp = false;
 	auto advance_pileup = [&]() {
 		if (have_pileup && !current_pileup_is_snp) write_pseudo_snp();
 		int ret = bam_mplp_auto(iter, &tid, &pos, n_plp, plp);
+		for (i = 0; i < n; ++i) {
+			if (data[i]->read_error < -1) pileup_failed = true;
+		}
+		if (ret < 0) {
+			pileup_failed = true;
+			pileup_error = ret;
+		}
+		if (pileup_failed) {
+			have_pileup = false;
+			pileup_finished = true;
+			return;
+		}
 		if (ret <= 0) {
 			have_pileup = false;
 			pileup_finished = true;
@@ -532,14 +551,34 @@ int program_main(arguments arguments) {
 		while (!pileup_finished) advance_pileup();
 	}
 
-	double duration = ( clock() - start ) / (double) CLOCKS_PER_SEC;
-	printf("Finished in %f seconds.\n", duration);
-
 	if (arguments.gzipped) {
 		bgzf_close(arguments.gzippedPointer);
 	} else {
 		fclose(output_file);
 	}
+
+	if (pileup_failed) {
+		bool reported_input = false;
+		for (i = 0; i < n; ++i) {
+			if (data[i]->read_error < -1) {
+				fprintf(stderr, "Failed to read sequence file %d (%s): HTSlib returned error %d.\n",
+					i + 1, arguments.args[i + 2], data[i]->read_error);
+				reported_input = true;
+			}
+		}
+		if (!reported_input) {
+			fprintf(stderr, "Failed while generating the pileup: HTSlib returned error %d.\n", pileup_error);
+		}
+		if (remove(fname.c_str()) != 0) {
+			fprintf(stderr, "Failed to remove incomplete output file %s: %s\n", fname.c_str(), strerror(errno));
+		} else {
+			fprintf(stderr, "Removed incomplete output file %s.\n", fname.c_str());
+		}
+		return 1;
+	}
+
+	double duration = ( clock() - start ) / (double) CLOCKS_PER_SEC;
+	printf("Finished in %f seconds.\n", duration);
 
 	return 0; // added return code for successful completion 
 }

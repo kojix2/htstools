@@ -82,6 +82,7 @@ typedef struct {
 	struct arguments *conf; 
     bam_hdr_t *h;
     mplp_ref_t *ref;
+	int read_error;
 } mplp_aux_t; 
 
 
