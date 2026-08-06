@@ -426,24 +426,23 @@ int program_main(arguments arguments) {
 			this_file.alts = 0;
 			this_file.errors = 0;
 			this_file.deletions = 0;
-			if (n_plp[i] >= arguments.min_read_counts[i]) {
-				for (int j = 0; j < n_plp[i]; ++j) {
-					const bam_pileup1_t *p = plp[i] + j;
-					if (p->is_refskip) continue;
-					if (!passes_base_quality(p)) continue;
-					if (p->is_del) {
-						this_file.deletions++;
-					} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.ref) {
-						this_file.refs++;
-					} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.alt) {
-						this_file.alts++;
-					} else {
-						this_file.errors++;
-					}
+			int usable_reads = 0;
+			for (int j = 0; j < n_plp[i]; ++j) {
+				const bam_pileup1_t *p = plp[i] + j;
+				if (p->is_refskip) continue;
+				if (!passes_base_quality(p)) continue;
+				usable_reads++;
+				if (p->is_del) {
+					this_file.deletions++;
+				} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.ref) {
+					this_file.refs++;
+				} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.alt) {
+					this_file.alts++;
+				} else {
+					this_file.errors++;
 				}
-			} else {
-				fails_min = true;
 			}
+			if (usable_reads < arguments.min_read_counts[i]) fails_min = true;
 			if (this_file.refs != 0 || this_file.alts != 0 || this_file.errors != 0 || this_file.deletions != 0) is_not_zero = true;
 			f_info.push_back(this_file);
 		}
@@ -471,16 +470,15 @@ int program_main(arguments arguments) {
 			this_file.alts = 0;
 			this_file.errors = 0;
 			this_file.deletions = 0;
-			if (n_plp[i] >= arguments.min_read_counts[i]) {
-				for (int j = 0; j < n_plp[i]; ++j) {
-					const bam_pileup1_t *p = plp[i] + j;
-					if (p->is_del || p->is_refskip) continue;
-					if (!passes_base_quality(p)) continue;
-					this_file.refs++;
-				}
-			} else {
-				fails_min = true;
+			int usable_reads = 0;
+			for (int j = 0; j < n_plp[i]; ++j) {
+				const bam_pileup1_t *p = plp[i] + j;
+				if (p->is_del || p->is_refskip) continue;
+				if (!passes_base_quality(p)) continue;
+				usable_reads++;
+				this_file.refs++;
 			}
+			if (usable_reads < arguments.min_read_counts[i]) fails_min = true;
 			if (this_file.refs != 0) is_not_zero = true;
 			f_info.push_back(this_file);
 		}
