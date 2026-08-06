@@ -181,6 +181,14 @@ static int vcf_chr_to_bam(const char * chromosome, char ** bam_chrs, int32_t n_t
 	return -1;
 }
 
+static bool is_exact_snp(bcf1_t * record) {
+#if defined(HTS_VERSION) && HTS_VERSION >= 101600
+	return bcf_has_variant_types(record, VCF_SNP, bcf_match_exact) > 0;
+#else
+	return bcf_get_variant_types(record) == VCF_SNP;
+#endif
+}
+
 struct snp_info {
 	hts_pos_t pos;
 	char ref;
@@ -349,7 +357,7 @@ int program_main(arguments arguments) {
 	while (bcf_sr_next_line(vcfReader)) {
 		bcf1_t * line = vcfReader->readers[0].buffer[0];
 		if (line->n_allele != 2 || strlen(line->d.allele[0]) != 1 || strlen(line->d.allele[1]) != 1 ||
-			bcf_has_variant_types(line, VCF_SNP, bcf_match_exact) <= 0) {
+			!is_exact_snp(line)) {
 			continue;
 		}
 
