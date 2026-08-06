@@ -14,6 +14,7 @@
 #include "htslib/kstring.h"
 #include "htslib/khash_str2int.h"
 #include "htslib/synced_bcf_reader.h"
+#include "htslib/thread_pool.h"
 #include "htslib/vcf.h"
 
 // bam flags
@@ -46,6 +47,7 @@ struct arguments {
 	bool progress;
 	int pseudo_snps;
 	char * reference_path;
+	int threads;
 	bool verbose;
 	bool (*outFunc)(const arguments &, const string &, FILE *);
 };

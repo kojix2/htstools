@@ -57,6 +57,8 @@ This option will display a progress bar displaying the percentage of SNPs comple
 This option will insert a record every `MULTIPLE` positions that will count how many bases are at that position, even if there is no SNP already there.
 * `-R, --reference=FASTA`
 This option sets the reference FASTA used to decode CRAM input. It is required when any sequence file is in CRAM format and is ignored for BAM input. The FASTA must match the reference used to create the CRAM file.
+* `-t, --threads=THREADS`
+This option uses a shared pool of HTSlib worker threads to decompress BAM or CRAM input and to compress BGZF output created with `-g`. The main pileup calculation remains single-threaded. The default is 0, which does not create worker threads.
 * `-q, --min-map-quality=QUALITY`
 This option sets a minimum threshold for the mapping quality of a read. Reads with a mapping quality below `QUALITY` will be ignored. Default is 0.
 * `-Q, --min-base-quality=QUALITY`

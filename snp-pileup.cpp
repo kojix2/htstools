@@ -29,6 +29,7 @@ static struct argp_option options[] = {
 	{0, 0, 0, OPTION_DOC, "Input and output:", 1},
 	{"gzip", 'g', 0, 0, "Write BGZF-compressed output and add the .gz suffix.", 1},
 	{"reference", 'R', "FASTA", 0, "Use FASTA to decode CRAM input. This option is not used for BAM input.", 1},
+	{"threads", 't', "THREADS", 0, "Use THREADS worker threads for alignment input and BGZF output. Default: 0.", 1},
 
 	{0, 0, 0, OPTION_DOC, "Read filtering:", 2},
 	{"count-orphans", 'A', 0, 0, "Include reads from anomalous pairs.", 2},
@@ -104,6 +105,10 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 			break;
 		}
 		arguments->reference_path = arg;
+		break;
+
+	case 't':
+		arguments->threads = parse_integer_option(arg, 0, "--threads", state);
 		break;
 
 	case 'p':
@@ -291,7 +296,10 @@ struct program_resources {
 		plp((const bam_pileup1_t **) calloc(file_count, sizeof(bam_pileup1_t *))),
 		n_plp((int *) calloc(file_count, sizeof(int))),
 		data((mplp_aux_t **) calloc(file_count, sizeof(mplp_aux_t *))),
-		vcf_reader(NULL) {}
+		vcf_reader(NULL) {
+		thread_pool.pool = NULL;
+		thread_pool.qsize = 0;
+	}
 	program_resources(const program_resources &) = delete;
 	program_resources & operator=(const program_resources &) = delete;
 
@@ -309,6 +317,7 @@ struct program_resources {
 		free(data);
 		free(n_plp);
 		free(plp);
+		if (thread_pool.pool) hts_tpool_destroy(thread_pool.pool);
 	}
 
 	int n;
@@ -317,6 +326,7 @@ struct program_resources {
 	int * n_plp;
 	mplp_aux_t ** data;
 	bcf_srs_t * vcf_reader;
+	htsThreadPool thread_pool;
 };
 
 int program_main(arguments arguments) {
@@ -328,6 +338,13 @@ int program_main(arguments arguments) {
 	if (!resources.plp || !resources.n_plp || !resources.data) {
 		fprintf(stderr, "Failed to allocate memory for %d sequence file(s).\n", n);
 		return 1;
+	}
+	if (arguments.threads > 0) {
+		resources.thread_pool.pool = hts_tpool_init(arguments.threads);
+		if (!resources.thread_pool.pool) {
+			fprintf(stderr, "Failed to create an HTSlib thread pool with %d worker threads.\n", arguments.threads);
+			return 1;
+		}
 	}
 	bam_mplp_t & iter = resources.iter;
 	const bam_pileup1_t ** plp = resources.plp;
@@ -383,6 +400,10 @@ int program_main(arguments arguments) {
 		if (!data[i]->fp) {
 			printf("Couldn't open sequence file %s! (%s)\n", arguments.args[i + 2], strerror(errno));
 			if (hclose(hfp) < 0) fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[i + 2]);
+			return 1;
+		}
+		if (resources.thread_pool.pool && hts_set_thread_pool(data[i]->fp, &resources.thread_pool) < 0) {
+			fprintf(stderr, "Failed to enable multithreaded reading for sequence file %s.\n", arguments.args[i + 2]);
 			return 1;
 		}
 
@@ -526,6 +547,13 @@ int program_main(arguments arguments) {
 		arguments.gzippedPointer = bgzf_open(fname.c_str(), "w+");
 		if (!arguments.gzippedPointer) {
 			printf("Failed to open output file %s for writing: %s\n", fname.c_str(), strerror(errno));
+			return 1;
+		}
+		if (resources.thread_pool.pool && bgzf_thread_pool(arguments.gzippedPointer,
+			resources.thread_pool.pool, 0) < 0) {
+			fprintf(stderr, "Failed to enable multithreaded BGZF output for %s.\n", fname.c_str());
+			bgzf_close(arguments.gzippedPointer);
+			remove(fname.c_str());
 			return 1;
 		}
 	} else {
@@ -794,6 +822,7 @@ int main(int argc, char ** argv) {
 	arguments.progress = false;
 	arguments.pseudo_snps = 0;
 	arguments.reference_path = NULL;
+	arguments.threads = 0;
 	arguments.verbose = false;
 
 	error_t parse_result = argp_parse(&argp, argc, argv, ARGP_NO_EXIT | ARGP_NO_HELP, 0, &arguments);

@@ -151,7 +151,7 @@ EOF
 	expect_success "$BIN" "$D/input.vcf" "$D/output.csv" "$D/normal.bam" "$D/tumor.bam"
 	assert_file_equals "$D/expected.csv" "$D/output.csv"
 
-	expect_success "$BIN" -g "$D/input.vcf" "$D/compressed.csv" "$D/normal.bam" "$D/tumor.bam"
+	expect_success "$BIN" -t2 -g "$D/input.vcf" "$D/compressed.csv" "$D/normal.bam" "$D/tumor.bam"
 	gzip -cd "$D/compressed.csv.gz" >"$D/decompressed.csv"
 	assert_file_equals "$D/expected.csv" "$D/decompressed.csv"
 
@@ -369,7 +369,7 @@ EOF
 	make_cram "$D/input.sam" "$D/input.cram"
 
 	expect_success "$BIN" "$D/input.vcf" "$D/bam.csv" "$D/input.bam"
-	expect_success "$BIN" -R "$REFERENCE" "$D/input.vcf" "$D/cram.csv" "$D/input.cram"
+	expect_success "$BIN" -t2 -R "$REFERENCE" "$D/input.vcf" "$D/cram.csv" "$D/input.cram"
 	assert_file_equals "$D/bam.csv" "$D/cram.csv"
 
 	expect_failure "$BIN" "$D/input.vcf" "$D/missing-reference.csv" "$D/input.cram"
@@ -432,6 +432,9 @@ EOF
 	expect_failure "$BIN" --min-base-quality=nope "$D/input.vcf" "$D/quality.csv" "$D/input.bam"
 	assert_contains "$CAPTURE_ERR" "--min-base-quality must be a non-negative integer, not 'nope'"
 	assert_contains "$CAPTURE_ERR" "Usage:"
+	expect_failure "$BIN" --threads=-1 "$D/input.vcf" "$D/threads.csv" "$D/input.bam"
+	assert_contains "$CAPTURE_ERR" "--threads must be a non-negative integer, not '-1'"
+	assert_contains "$CAPTURE_ERR" "Usage:"
 	expect_failure "$BIN" -r1,2 "$D/input.vcf" "$D/counts.csv" "$D/input.bam"
 	assert_contains "$CAPTURE_ERR" "--min-read-counts has 2 values, but only 1 alignment file was provided"
 	assert_contains "$CAPTURE_ERR" "Usage:"
@@ -450,6 +453,7 @@ test_help_and_argument_errors() {
 	assert_contains "$CAPTURE_OUT" "Input and output:"
 	assert_contains "$CAPTURE_OUT" "Read filtering:"
 	assert_contains "$CAPTURE_OUT" "Pileup and output selection:"
+	assert_contains "$CAPTURE_OUT" "--threads=THREADS"
 	assert_contains "$CAPTURE_OUT" "Arguments:"
 	assert_contains "$CAPTURE_OUT" "Examples:"
 	if ! awk 'length($0) > 80 { exit 1 }' "$CAPTURE_OUT"; then
@@ -518,7 +522,7 @@ EOF
 	make_bam "$D/large.sam" "$D/large.bam"
 	BAM_SIZE=$(wc -c <"$D/large.bam")
 	dd if="$D/large.bam" of="$D/truncated.bam" bs=1 count=$((BAM_SIZE - 100)) 2>/dev/null
-	expect_failure "$BIN" "$D/input.vcf" "$D/truncated.csv" "$D/truncated.bam"
+	expect_failure "$BIN" -t2 "$D/input.vcf" "$D/truncated.csv" "$D/truncated.bam"
 	assert_not_exists "$D/truncated.csv"
 
 	expect_failure "$BIN" "$D/input.vcf" "$D/missing/output.csv" "$D/base.bam"
