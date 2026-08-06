@@ -45,5 +45,47 @@ This option enables detailed messages.
 By default, snp-pileup will try to detect where paired reads overlap and count those overlaps as a single read, instead of two different reads that are from the same fragment. This option will disable that detection.
 
 You can view this list at any time by using `--help`.
+
+### FACETS compatibility
+
+FACETS can read the CSV output with `readSnpMatrix`. For a matched sample, give
+the normal BAM file first and the tumor BAM file second. For example:
+
+```shell
+snp-pileup -g -q15 -Q20 -P100 -r25,0 variants.vcf output.csv.gz normal.bam tumor.bam
+```
+
+FACETS calculates normal read depth (`DP`) as `File1R + File1A`. It calculates
+tumor read depth as `File2R + File2A`. It uses the reference and alternate read
+counts to calculate the variant allele fraction (`VAF`), which is the fraction
+of REF+ALT reads that support the alternate allele. FACETS does not directly
+use the text in the `Ref` and `Alt` columns.
+
+| Behavior or change | Effect on FACETS |
+| --- | --- |
+| CSV column names and order | The column names and their order have not changed. The first columns are `Chromosome`, `Position`, `Ref`, and `Alt`. Four columns follow for each sequence file: `File#R`, `File#A`, `File#E`, and `File#D`. |
+| Order of the normal and tumor files | The order is important. FACETS treats file 1 as the normal sample and file 2 as the tumor sample. |
+| Overlap detection for paired-end reads | Overlap detection is enabled by default. It prevents one DNA fragment from being counted twice when the two reads from that fragment cover the same position. FACETS treats the DNA fragment as the independent observation and expects this behavior. Do not use `-x` for the usual FACETS analysis. |
+| Lowercase alleles in the VCF | Lowercase REF and ALT bases are changed to uppercase before reads are counted. Without this change, valid lowercase alleles could be counted as errors. The CSV format does not change. |
+| VCF records that are not biallelic SNPs | These records are ignored. Examples include multiallelic records, symbolic alleles, and the `*` allele for a spanning deletion. FACETS expects biallelic SNP positions. |
+| Mapping quality (`MAPQ`) 0 reads | `MAPQ` describes confidence in the read alignment. Reads with `MAPQ` 0 are included when `-q0` is used. There is no change when `-q15` is used. `-q15` is commonly used with FACETS. |
+| Base quality (`BaseQ`) 0 bases | `BaseQ` describes confidence in an individual base call. BaseQ 0 bases are excluded when overlap detection is enabled. HTSlib gives quality 0 to one base when paired reads overlap, so excluding that base prevents double counting. BaseQ 0 bases are included when `-x -Q0` is used. There is no change when `-Q20` is used. `-Q20` is commonly used with FACETS. |
+| Minimum read count (`-r`) | The minimum is checked after base-quality filtering and after reference skips have been removed. A reference skip is a pileup entry for a region skipped by the read alignment, such as a CIGAR `N` operation. As a result, the new version may omit a position that an older version included. Consider the common settings `-r25,0` and the FACETS default `ndepth=35`. Any normal position that passes `ndepth=35` has at least 35 REF+ALT reads. It therefore also passes the normal minimum of 25. A larger `-r` value or a tumor minimum greater than zero can change which positions are available to FACETS. |
+| Pseudo-SNPs (`-P`) | A pseudo-SNP is a regularly spaced depth measurement at a position that is not a real SNP. FACETS uses pseudo-SNP depth to calculate `logR`, the normalized log ratio of tumor depth to normal depth, and to estimate total copy number. Pseudo-SNPs provide depth measurements in regions with few real SNPs. A pseudo-SNP has no alternate read count. It is therefore not treated as a heterozygous position and does not provide `logOR`, the allele-specific log odds ratio. |
+| Pseudo-SNPs after the last VCF record | The program now continues to create pseudo-SNPs after the last VCF record, until it reaches the end of the BAM pileup. Older versions omitted these positions. The additional depth measurements can change segmentation and copy-number estimates in this part of the genome. |
+| Deletions and reference skips at pseudo-SNPs | A deletion is a CIGAR `D` operation. A reference skip is usually a CIGAR `N` operation. Neither is included in the pseudo-SNP REF count. FACETS calculates read depth from REF+ALT and stores deletion counts separately. The new behavior follows this definition. Some local depth values can be lower than values from older versions. |
+| SNP positions with only deletion reads | The program can write these positions with the deletion count in `File#D`. FACETS does not include deletion counts in REF+ALT depth. The `del.thresh` option of `readSnpMatrix` can remove positions with many deletions. |
+| More than one VCF record at the same position | The program processes every valid record at that position with the same pileup data. Duplicate or conflicting records can add extra rows to the output. Normalize or remove duplicates from the VCF if these extra rows are not wanted. |
+| Order of chromosomes in the VCF | The chromosome order can differ from the order in the BAM header. Output follows the reference order in the BAM header. Positions remain sorted within each chromosome. |
+| BAM reference sequence dictionaries | The reference sequence dictionary is the ordered list of reference names and lengths in the BAM header. All input BAM files must have identical dictionaries. The program stops with an error if they differ. This prevents numeric reference IDs from identifying different chromosomes in the normal and tumor files. |
+| Input and output errors | The program stops with a nonzero exit status for truncated input, invalid VCF data, write errors, and similar failures. It does not silently accept a partial result. These checks do not change the output of a successful run. |
+| Memory use | The program uses buffering: it stores valid SNP records in memory before it processes the pileup. This allows the chromosome order in the VCF to differ from the BAM order. A very large VCF can use more memory than the older streaming method, which processed records as they were read. |
+
+These changes can affect individual counts and the set of positions in the
+output. Therefore, output from the new version may not be identical to output
+from an older version. The output fields that FACETS uses have not changed. The
+new behavior follows the FACETS definitions of read depth and DNA fragment
+counting more closely.
+
 ### Limitations
 SNPs where there are multiple nucleotides changing will be ignored, and all minimum thresholds (except for the minimum read count) apply equally to all files&mdash;there is no way to set them on a per-file basis.
