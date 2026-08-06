@@ -1,6 +1,7 @@
 dnafrags
 ppflag-fixer
 snp-pileup
+/facets/
 
 *.csv
 *.csv.gz
