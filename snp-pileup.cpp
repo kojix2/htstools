@@ -126,8 +126,6 @@ static int mplp_func(void *data, bam1_t *b) {
 			} */
 		if (b->core.qual < ma->conf->min_map_quality) {
 			skip = 1;
-		} else if (b->core.qual == 0) {
-			skip = 1;
 		} else if (!ma->conf->count_orphans && (b->core.flag&BAM_FPAIRED) && !(b->core.flag&BAM_FPROPER_PAIR)) {
 			skip = 1;
 		}
