@@ -251,12 +251,36 @@ int program_main(arguments arguments) {
 
 		data[i]->conf = conf;
 		data[i]->h = sam_hdr_read(data[i]->fp);
+		if (!data[i]->h) {
+			printf("Failed to read the header from sequence file %s.\n", arguments.args[i + 2]);
+			return 1;
+		}
 		data[i]->ref = &mp_ref;
 	}
 
 	// read first header
 	bam_hdr_t * hdr;
 	hdr = data[0]->h;
+
+	// bam_mplp_auto merges records by numeric target ID, so every input
+	// must use the same reference sequence dictionary in the same order.
+	for (i = 1; i < n; ++i) {
+		bam_hdr_t * other_hdr = data[i]->h;
+		if (other_hdr->n_targets != hdr->n_targets) {
+			printf("Sequence file %d (%s) has a reference sequence dictionary that does not match sequence file 1 (%s): different number of reference sequences.\n",
+				i + 1, arguments.args[i + 2], arguments.args[2]);
+			return 1;
+		}
+
+		for (int target = 0; target < hdr->n_targets; ++target) {
+			if (strcmp(other_hdr->target_name[target], hdr->target_name[target]) != 0 ||
+				other_hdr->target_len[target] != hdr->target_len[target]) {
+				printf("Sequence file %d (%s) has a reference sequence dictionary that does not match sequence file 1 (%s): reference sequence %d differs.\n",
+					i + 1, arguments.args[i + 2], arguments.args[2], target + 1);
+				return 1;
+			}
+		}
+	}
 
 	// start pileup engine
 	iter = bam_mplp_init(n, mplp_func, (void**)data);
