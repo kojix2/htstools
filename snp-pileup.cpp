@@ -120,12 +120,9 @@ static int mplp_func(void *data, bam1_t *b) {
 	// it seems to me that this function is run once every read, and lets you control if the read should be skipped or not
 	// here is where you would put quality checks and things like that
 
-//	printf("hello\n");
-	char *ref;
 	mplp_aux_t *ma = (mplp_aux_t*)data;
-	int ret, skip = 0, ref_len;
+	int ret, skip = 0;
 	do {
-		int has_ref;
 		ret = sam_read1(ma->fp, ma->h, b);
 		if (ret < 0) {
 			// sam_read1 returns -1 at normal end-of-file and values below -1
@@ -203,22 +200,66 @@ inline bool ends_with(std::string const & value, std::string const & ending) {
     return std::equal(ending.rbegin(), ending.rend(), value.rbegin());
 }
 
+struct program_resources {
+	explicit program_resources(int file_count) :
+		n(file_count),
+		iter(NULL),
+		plp((const bam_pileup1_t **) calloc(file_count, sizeof(bam_pileup1_t *))),
+		n_plp((int *) calloc(file_count, sizeof(int))),
+		data((mplp_aux_t **) calloc(file_count, sizeof(mplp_aux_t *))),
+		vcf_reader(NULL) {}
+	program_resources(const program_resources &) = delete;
+	program_resources & operator=(const program_resources &) = delete;
+
+	~program_resources() {
+		if (iter) bam_mplp_destroy(iter);
+		if (data) {
+			for (int i = 0; i < n; ++i) {
+				if (!data[i]) continue;
+				if (data[i]->h) bam_hdr_destroy(data[i]->h);
+				if (data[i]->fp) sam_close(data[i]->fp);
+				free(data[i]);
+			}
+		}
+		if (vcf_reader) bcf_sr_destroy(vcf_reader);
+		free(data);
+		free(n_plp);
+		free(plp);
+	}
+
+	int n;
+	bam_mplp_t iter;
+	const bam_pileup1_t ** plp;
+	int * n_plp;
+	mplp_aux_t ** data;
+	bcf_srs_t * vcf_reader;
+};
+
 int program_main(arguments arguments) {
 	clock_t start = clock();
 
 	int i = 0;
-	int n = arguments.args.size() - 2; // n is the number of files. currently hardcoded at 2
-	bam_mplp_t iter;
-	const bam_pileup1_t ** plp = (const bam_pileup1_t **) calloc(n, sizeof(bam_pileup1_t*));
-	int * n_plp = (int*) calloc(n, sizeof(int));
-	char *ref;
-	int ref_len;
+	int n = arguments.args.size() - 2;
+	program_resources resources(n);
+	if (!resources.plp || !resources.n_plp || !resources.data) {
+		fprintf(stderr, "Failed to allocate memory for %d sequence file(s).\n", n);
+		return 1;
+	}
+	bam_mplp_t & iter = resources.iter;
+	const bam_pileup1_t ** plp = resources.plp;
+	int * n_plp = resources.n_plp;
+	mplp_aux_t ** data = resources.data;
 	mplp_ref_t mp_ref = MPLP_REF_INIT;
 	struct arguments * conf = &arguments;
 	hts_verbose = 1;
 
 	// load vcf file
-	bcf_srs_t * vcfReader = bcf_sr_init();
+	resources.vcf_reader = bcf_sr_init();
+	bcf_srs_t * vcfReader = resources.vcf_reader;
+	if (!vcfReader) {
+		fprintf(stderr, "Failed to allocate memory for the VCF reader.\n");
+		return 1;
+	}
 	if (!bcf_sr_add_reader(vcfReader, arguments.args[0])) {
 		printf("Failed to read VCF file: %s\n", bcf_sr_strerror(vcfReader->errnum));
 		return 1;
@@ -226,10 +267,12 @@ int program_main(arguments arguments) {
 	bcf_hdr_t * vcfHdr = vcfReader->readers[0].header;
 
 	// construct data to pass to pileup engine
-	mplp_aux_t **data;
-	data = (mplp_aux_t **) calloc(n, sizeof(mplp_aux_t*)); // allocate memory for data
 	for (i = 0; i < n; ++i) {
 		data[i] = (mplp_aux_t*) calloc(1, sizeof(mplp_aux_t));
+		if (!data[i]) {
+			fprintf(stderr, "Failed to allocate memory for sequence file %d (%s).\n", i + 1, arguments.args[i + 2]);
+			return 1;
+		}
 
 		// open file
 		hFILE *hfp = hopen(arguments.args[i + 2], "r");
@@ -240,20 +283,29 @@ int program_main(arguments arguments) {
 			return 1;
 		}
 
-		hts_detect_format(hfp, &fmt);
+		if (hts_detect_format2(hfp, arguments.args[i + 2], &fmt) < 0) {
+			printf("Failed to detect the format of sequence file %s.\n", arguments.args[i + 2]);
+			if (hclose(hfp) < 0) fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[i + 2]);
+			return 1;
+		}
 
 		if (arguments.verbose) {
-			printf("Detected format for file %d: %s\n", i + 1, hts_format_description(&fmt));
+			char * description = hts_format_description(&fmt);
+			printf("Detected format for file %d: %s\n", i + 1, description ? description : "unknown");
+			free(description);
 		}
 
 		data[i]->fp = hts_hopen(hfp, arguments.args[i + 2], "rb");
 		if (!data[i]->fp) {
-			// couldn't open file, laugh at user
 			printf("Couldn't open sequence file %s! (%s)\n", arguments.args[i + 2], strerror(errno));
+			if (hclose(hfp) < 0) fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[i + 2]);
 			return 1;
 		}
 
-		hts_set_opt(data[i]->fp, CRAM_OPT_DECODE_MD, 0); // not sure what this does but samtools does it so I guess it's important
+		if (hts_set_opt(data[i]->fp, CRAM_OPT_DECODE_MD, 0) < 0) {
+			printf("Failed to configure sequence file %s.\n", arguments.args[i + 2]);
+			return 1;
+		}
 
 		data[i]->conf = conf;
 		data[i]->h = sam_hdr_read(data[i]->fp);
@@ -314,7 +366,6 @@ int program_main(arguments arguments) {
 		if (!target_snps.empty() && line->pos < target_snps.back().pos) {
 			printf("VCF records for reference sequence %s are not sorted by position: position %lld appears after position %lld.\n",
 				chromosome, (long long) line->pos + 1, (long long) target_snps.back().pos + 1);
-			bcf_sr_destroy(vcfReader);
 			return 1;
 		}
 
@@ -328,15 +379,24 @@ int program_main(arguments arguments) {
 		enum htsLogLevel previous_log_level = hts_get_log_level();
 		hts_set_log_level(HTS_LOG_OFF);
 		bcf_sr_destroy(vcfReader);
+		resources.vcf_reader = NULL;
 		hts_set_log_level(previous_log_level);
 		return 1;
 	}
 	bcf_sr_destroy(vcfReader);
+	resources.vcf_reader = NULL;
 
 	// start pileup engine
 	iter = bam_mplp_init(n, mplp_func, (void**)data);
+	if (!iter) {
+		fprintf(stderr, "Failed to initialize the pileup engine.\n");
+		return 1;
+	}
 	if (!arguments.ignore_overlaps) {
-		bam_mplp_init_overlaps(iter);
+		if (bam_mplp_init_overlaps(iter) < 0) {
+			fprintf(stderr, "Failed to initialize read-pair overlap detection.\n");
+			return 1;
+		}
 	}
 	int max_depth = arguments.max_depth;
 	bam_mplp_set_maxcnt(iter, max_depth);
