@@ -133,22 +133,20 @@ static int mplp_func(void *data, bam1_t *b) {
 	return ret;
 }
 
-static int vcf_chr_to_bam(char * chromosome, char ** bam_chrs, int32_t n_targets) {
-	// try to remove chr prefix if it exists
-	if (!strncmp(chromosome, "chr", 3)) {
-		chromosome += 3;
-	}
-	bool bam_chr_prefix = (!strncmp(bam_chrs[0], "chr", 3));
+static const char * without_chr_prefix(const char * chromosome) {
+	return strncmp(chromosome, "chr", 3) == 0 ? chromosome + 3 : chromosome;
+}
+
+static int vcf_chr_to_bam(const char * chromosome, char ** bam_chrs, int32_t n_targets) {
+	// Prefer an exact match so headers containing both "1" and "chr1" are
+	// handled predictably.
 	for (int i = 0; i < n_targets; i++) {
-		if (!bam_chr_prefix) {
-			if(!strcmp(bam_chrs[i], chromosome)) {
-				return i;
-			}
-		} else {
-			if(!strcmp(bam_chrs[i] + 3, chromosome)) {
-				return i;
-			}
-		}
+		if (strcmp(bam_chrs[i], chromosome) == 0) return i;
+	}
+
+	const char * normalized_chromosome = without_chr_prefix(chromosome);
+	for (int i = 0; i < n_targets; i++) {
+		if (strcmp(without_chr_prefix(bam_chrs[i]), normalized_chromosome) == 0) return i;
 	}
 	return -1;
 }
