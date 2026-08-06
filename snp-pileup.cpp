@@ -442,6 +442,7 @@ int program_main(arguments arguments) {
 			if (n_plp[i] >= arguments.min_read_counts[i]) {
 				for (int j = 0; j < n_plp[i]; ++j) {
 					const bam_pileup1_t *p = plp[i] + j;
+					if (p->is_del || p->is_refskip) continue;
 					if (!passes_base_quality(p)) continue;
 					this_file.refs++;
 				}
