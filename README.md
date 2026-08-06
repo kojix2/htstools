@@ -36,7 +36,7 @@ This option will insert a record every `MULTIPLE` positions that will count how 
 * `-q, --min-map-quality=QUALITY`
 This option sets a minimum threshold for the mapping quality of a read. Reads with a mapping quality below `QUALITY` will be ignored. Default is 0.
 * `-Q, --min-base-quality=QUALITY`
-This option sets a minimum threshold for the quality of a nucleotide. Bases with a quality below `QUALITY` will be ignored. Default is 0.
+This option sets a minimum threshold for the quality of a nucleotide. Bases with a quality below `QUALITY` will be ignored. When overlap detection is enabled, bases with quality 0 are also ignored because HTSlib uses quality 0 to mark one copy of an overlapping base. Use `-x -Q 0` to include bases whose original quality is 0. Default is 0.
 * `-r, --min-read-counts=READS`
 This option will the minimum read count for a SNP to be written to the output file. `READS` is a comma separated list of minimum read counts for each file. For example, setting `READS` to `25,20,10,0` would make a SNP require 25 reads in file 1, 20 reads in file 2, 10 reads in file 3, and 0 reads in file 4&mdash;SNPs that don't meet these requirements would be ignored. Default is 0 for all files.
 * `-v, --verbose`

@@ -8,7 +8,7 @@ static struct argp_option options[] = {
 	{"count-orphans", 'A', 0, 0, "Do not discard anomalous read pairs."},
 	{"gzip", 'g', 0, 0, "Compresses the output file with BGZF."},
 	{"ignore-overlaps", 'x', 0, 0, "Disable read-pair overlap detection."},
-	{"min-base-quality", 'Q', "QUALITY", 0, "Sets the minimum threshold for base quality. Default is 0."},
+	{"min-base-quality", 'Q', "QUALITY", 0, "Sets the minimum threshold for base quality. Base quality 0 is excluded unless overlap detection is disabled with -x. Default is 0."},
 	{"min-map-quality", 'q', "QUALITY", 0, "Sets the minimum threshold for mapping quality. Default is 0."},
 	{"min-read-counts", 'r', "READS", 0, "Comma separated list of minimum read counts for a position to be output. Default is 0."},
 	{"max-depth", 'd',"DEPTH", 0, "Sets the maximum depth. Default is 4000."},
@@ -374,6 +374,14 @@ int program_main(arguments arguments) {
 		}
 	};
 
+	auto passes_base_quality = [&](const bam_pileup1_t * p) {
+		if (p->qpos < 0 || p->qpos >= p->b->core.l_qseq) return false;
+		int quality = bam_get_qual(p->b)[p->qpos];
+		if (quality < arguments.min_base_quality) return false;
+		// HTSlib marks one copy of an overlapping base as quality 0.
+		return quality != 0 || arguments.ignore_overlaps;
+	};
+
 	auto write_snp = [&](const snp_info & snp) {
 		vector<file_info> f_info;
 		bool is_not_zero = false;
@@ -387,10 +395,7 @@ int program_main(arguments arguments) {
 			if (n_plp[i] >= arguments.min_read_counts[i]) {
 				for (int j = 0; j < n_plp[i]; ++j) {
 					const bam_pileup1_t *p = plp[i] + j;
-					int c = p->qpos < p->b->core.l_qseq
-						? bam_get_qual(p->b)[p->qpos]
-						: 0;
-					if (c == 0 || c < arguments.min_base_quality) continue;
+					if (!passes_base_quality(p)) continue;
 					if (p->is_del) {
 						this_file.deletions++;
 					} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.ref) {
@@ -434,10 +439,7 @@ int program_main(arguments arguments) {
 			if (n_plp[i] >= arguments.min_read_counts[i]) {
 				for (int j = 0; j < n_plp[i]; ++j) {
 					const bam_pileup1_t *p = plp[i] + j;
-					int c = p->qpos < p->b->core.l_qseq
-						? bam_get_qual(p->b)[p->qpos]
-						: 0;
-					if (c == 0 || c < arguments.min_base_quality) continue;
+					if (!passes_base_quality(p)) continue;
 					this_file.refs++;
 				}
 			} else {
