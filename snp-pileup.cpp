@@ -598,24 +598,25 @@ static int program_main(const arguments & arguments) {
 
 	int tid, pos;
 	uint64_t current_count = 0;
-	int last_progress_percent = -1;
+	float last_progress = 100.0f;
 
 	auto update_progress = [&]() {
 		current_count++;
-		int progress_percent = count == 0 ? 100 :
-			static_cast<int>(100.0 * static_cast<double>(current_count) / static_cast<double>(count));
-		if (arguments.progress && last_progress_percent != progress_percent) {
+		float progress = count == 0 ? 1.0f :
+			static_cast<float>(current_count) / static_cast<float>(count);
+		if (arguments.progress &&
+			static_cast<int>(last_progress * 100) != static_cast<int>(progress * 100)) {
 			const int barWidth = 70;
 			cout << "[";
-			int progress_pos = barWidth * progress_percent / 100;
+			int progress_pos = static_cast<int>(barWidth * progress);
 			for (int progress_index = 0; progress_index < barWidth; ++progress_index) {
 				if (progress_index < progress_pos) cout << "=";
 				else if (progress_index == progress_pos) cout << ">";
 				else cout << " ";
 			}
-			cout << "] " << progress_percent << " %\r";
+			cout << "] " << static_cast<int>(progress * 100.0) << " %\r";
 			cout.flush();
-			last_progress_percent = progress_percent;
+			last_progress = progress;
 		}
 	};
 
@@ -629,7 +630,6 @@ static int program_main(const arguments & arguments) {
 
 	auto write_snp = [&](const snp_info & snp) {
 		vector<file_info> f_info;
-		f_info.reserve(n);
 		bool is_not_zero = false;
 		bool fails_min = false;
 		for (int file_index = 0; file_index < n; ++file_index) {
@@ -674,7 +674,6 @@ static int program_main(const arguments & arguments) {
 	auto write_pseudo_snp = [&]() {
 		if (!arguments.pseudo_snps || ((pos + 1) % arguments.pseudo_snps) != 0) return;
 		vector<file_info> f_info;
-		f_info.reserve(n);
 		bool is_not_zero = false;
 		bool fails_min = false;
 		for (int file_index = 0; file_index < n; ++file_index) {
