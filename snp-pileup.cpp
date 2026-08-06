@@ -1,12 +1,51 @@
-#include "snp-pileup.h"
-
 #include <argp.h>
 #include <cstdarg>
 #include <cctype>
 #include <cerrno>
 #include <climits>
+#include <ctime>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "htslib/bgzf.h"
+#include "htslib/hfile.h"
+#include "htslib/hts.h"
+#include "htslib/sam.h"
+#include "htslib/synced_bcf_reader.h"
+#include "htslib/thread_pool.h"
+#include "htslib/vcf.h"
+
+using std::cout;
+using std::ostringstream;
+using std::string;
+using std::vector;
+
+struct arguments {
+	vector<char *> args;
+	bool count_orphans = false;
+	bool gzipped = false;
+	bool ignore_overlaps = false;
+	int min_base_quality = 0;
+	int min_map_quality = 0;
+	vector<int> min_read_counts;
+	int max_depth = 4000;
+	bool progress = false;
+	int pseudo_snps = 0;
+	const char * reference_path = nullptr;
+	int threads = 0;
+	bool verbose = false;
+};
+
+struct mplp_aux_t {
+	samFile *fp;
+	const arguments *conf;
+	bam_hdr_t *h;
+	int read_error;
+};
 
 static char args_doc[] = "VCF OUTPUT ALIGNMENT...";
 
@@ -34,13 +73,16 @@ static struct argp_option options[] = {
 	{0, 0, 0, OPTION_DOC, "Read filtering:", 2},
 	{"count-orphans", 'A', 0, 0, "Include reads from anomalous pairs.", 2},
 	{"ignore-overlaps", 'x', 0, 0, "Disable read-pair overlap detection.", 2},
-	{"min-base-quality", 'Q', "QUALITY", 0, "Require at least this base quality. Quality 0 is excluded unless -x is used. Default: 0.", 2},
+	{"min-base-quality", 'Q', "QUALITY", 0,
+		"Require at least this base quality. Quality 0 is excluded unless -x is used. Default: 0.", 2},
 	{"min-map-quality", 'q', "QUALITY", 0, "Require at least this mapping quality. Default: 0.", 2},
 
 	{0, 0, 0, OPTION_DOC, "Pileup and output selection:", 3},
 	{"max-depth", 'd', "DEPTH", 0, "Process at most DEPTH reads per position and input file. Default: 4000.", 3},
-	{"min-read-counts", 'r', "READS", 0, "Require these comma-separated read counts for the input files. Default: 0 for each file.", 3},
-	{"pseudo-snps", 'P', "MULTIPLE", 0, "Add a blank record with the total count every MULTIPLE positions when no SNP is present.", 3},
+	{"min-read-counts", 'r', "READS", 0,
+		"Require these comma-separated read counts for the input files. Default: 0 for each file.", 3},
+	{"pseudo-snps", 'P', "MULTIPLE", 0,
+		"Add a blank record with the total count every MULTIPLE positions when no SNP is present.", 3},
 
 	{0, 0, 0, OPTION_DOC, "Reporting:", 4},
 	{"progress", 'p', 0, 0, "Show a progress bar.", 4},
@@ -69,18 +111,18 @@ static void argument_error(struct argp_state * state, const char * format, ...) 
 
 static int parse_integer_option(char * value, int minimum, const char * option, struct argp_state * state) {
 	errno = 0;
-	char * end = NULL;
+	char * end = nullptr;
 	long parsed = strtol(value, &end, 10);
 	if (errno == ERANGE || end == value || *end != '\0' || parsed > INT_MAX || parsed < minimum) {
 		const char * requirement = minimum == 0 ? "a non-negative integer" : "a positive integer";
 		argument_error(state, "%s must be %s, not '%s'", option, requirement, value);
 		return minimum;
 	}
-	return (int) parsed;
+	return static_cast<int>(parsed);
 }
 
 static error_t parse_opt (int key, char *arg, struct argp_state *state) {
-	struct arguments *arguments = (struct arguments*) state->input;
+	struct arguments *arguments = static_cast<struct arguments *>(state->input);
 
 	switch (key) {
 	case 'A':
@@ -125,7 +167,7 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 			char * comma = strchr(token, ',');
 			if (comma) *comma = '\0';
 			arguments->min_read_counts.push_back(parse_integer_option(token, 0, "--min-read-counts", state));
-			token = comma ? comma + 1 : NULL;
+			token = comma ? comma + 1 : nullptr;
 		}
 		break;
 	}
@@ -189,48 +231,17 @@ static error_t parse_opt (int key, char *arg, struct argp_state *state) {
 static struct argp argp = {options, parse_opt, args_doc, program_doc, 0, 0, 0};
 
 static int mplp_func(void *data, bam1_t *b) {
-	// it seems to me that this function is run once every read, and lets you control if the read should be skipped or not
-	// here is where you would put quality checks and things like that
-
-	mplp_aux_t *ma = (mplp_aux_t*)data;
-	int ret, skip = 0;
-	do {
-		ret = sam_read1(ma->fp, ma->h, b);
-		if (ret < 0) {
-			// sam_read1 returns -1 at normal end-of-file and values below -1
-			// when the input cannot be read (for example, a truncated BAM).
-			if (ret < -1) ma->read_error = ret;
-			break;
-		}
-
-		if (b->core.flag & READ_FAILED_QUALITY_CHECKS || b->core.flag & READ_SECONDARY_ALIGNMENT || b->core.flag & READ_PCR_OPTICAL_DUPLICATE || b->core.flag & READ_UNMAPPED) {
-			skip = 1;
-			continue;
-		}
-
-		if (b->core.tid < 0 || (b->core.flag&BAM_FUNMAP)) { // exclude unmapped reads
-			skip = 1;
-			continue;
-		}
-
-		/*if (ma->conf->bed && ma->conf->all == 0) { // test overlap
-			skip = !bed_overlap(ma->conf->bed, ma->h->target_name[b->core.tid], b->core.pos, bam_endpos(b));
-			if (skip) continue;
-		}*/
-
-		skip = 0;
-		/*if (has_ref && (ma->conf->flag&MPLP_REALN)) sam_prob_realn(b, ref, ref_len, (ma->conf->flag & MPLP_REDO_BAQ)? 7 : 3);
-		if (has_ref && ma->conf->capQ_thres > 10) {
-			int q = sam_cap_mapq(b, ref, ref_len, ma->conf->capQ_thres);
-			if (q < 0) skip = 1;
-			else if (b->core.qual > q) b->core.qual = q;
-			} */
-		if (b->core.qual < ma->conf->min_map_quality) {
-			skip = 1;
-		} else if (!ma->conf->count_orphans && (b->core.flag&BAM_FPAIRED) && !(b->core.flag&BAM_FPROPER_PAIR)) {
-			skip = 1;
-		}
-	} while (skip);
+	mplp_aux_t *ma = static_cast<mplp_aux_t *>(data);
+	int ret;
+	while ((ret = sam_read1(ma->fp, ma->h, b)) >= 0) {
+		uint16_t flag = b->core.flag;
+		if (flag & (BAM_FQCFAIL | BAM_FSECONDARY | BAM_FDUP | BAM_FUNMAP)) continue;
+		if (b->core.tid < 0 || b->core.qual < ma->conf->min_map_quality) continue;
+		if (!ma->conf->count_orphans && (flag & BAM_FPAIRED) && !(flag & BAM_FPROPER_PAIR)) continue;
+		return ret;
+	}
+	// -1 is normal end-of-file. Values below -1 indicate a read error.
+	if (ret < -1) ma->read_error = ret;
 	return ret;
 }
 
@@ -275,29 +286,27 @@ struct snp_info {
 	char alt;
 };
 
-bool print_output(const arguments &, const string & str, FILE * fp) {
-	return fwrite(str.data(), 1, str.size(), fp) == str.size();
-}
+struct file_info {
+	int refs;
+	int alts;
+	int errors;
+	int deletions;
+};
 
-bool gzip_output(const arguments & arguments, const string & str, FILE *) {
-	ssize_t written = bgzf_write(arguments.gzippedPointer, str.data(), str.size());
-	return written == (ssize_t) str.size();
-}
-
-inline bool ends_with(std::string const & value, std::string const & ending) {
-    if (ending.size() > value.size()) return false;
-    return std::equal(ending.rbegin(), ending.rend(), value.rbegin());
+static bool ends_with(const string & value, const string & ending) {
+	return ending.size() <= value.size() &&
+		value.compare(value.size() - ending.size(), ending.size(), ending) == 0;
 }
 
 struct program_resources {
 	explicit program_resources(int file_count) :
 		n(file_count),
-		iter(NULL),
-		plp((const bam_pileup1_t **) calloc(file_count, sizeof(bam_pileup1_t *))),
-		n_plp((int *) calloc(file_count, sizeof(int))),
-		data((mplp_aux_t **) calloc(file_count, sizeof(mplp_aux_t *))),
-		vcf_reader(NULL) {
-		thread_pool.pool = NULL;
+		iter(nullptr),
+		plp(static_cast<const bam_pileup1_t **>(calloc(file_count, sizeof(bam_pileup1_t *)))),
+		n_plp(static_cast<int *>(calloc(file_count, sizeof(int)))),
+		data(static_cast<mplp_aux_t **>(calloc(file_count, sizeof(mplp_aux_t *)))),
+		vcf_reader(nullptr) {
+		thread_pool.pool = nullptr;
 		thread_pool.qsize = 0;
 	}
 	program_resources(const program_resources &) = delete;
@@ -329,11 +338,10 @@ struct program_resources {
 	htsThreadPool thread_pool;
 };
 
-int program_main(arguments arguments) {
+static int program_main(const arguments & arguments) {
 	clock_t start = clock();
 
-	int i = 0;
-	int n = arguments.args.size() - 2;
+	int n = static_cast<int>(arguments.args.size() - 2);
 	program_resources resources(n);
 	if (!resources.plp || !resources.n_plp || !resources.data) {
 		fprintf(stderr, "Failed to allocate memory for %d sequence file(s).\n", n);
@@ -350,11 +358,8 @@ int program_main(arguments arguments) {
 	const bam_pileup1_t ** plp = resources.plp;
 	int * n_plp = resources.n_plp;
 	mplp_aux_t ** data = resources.data;
-	mplp_ref_t mp_ref = MPLP_REF_INIT;
-	struct arguments * conf = &arguments;
 	hts_verbose = 1;
 
-	// load vcf file
 	resources.vcf_reader = bcf_sr_init();
 	bcf_srs_t * vcfReader = resources.vcf_reader;
 	if (!vcfReader) {
@@ -367,92 +372,96 @@ int program_main(arguments arguments) {
 	}
 	bcf_hdr_t * vcfHdr = vcfReader->readers[0].header;
 
-	// construct data to pass to pileup engine
-	for (i = 0; i < n; ++i) {
-		data[i] = (mplp_aux_t*) calloc(1, sizeof(mplp_aux_t));
-		if (!data[i]) {
-			fprintf(stderr, "Failed to allocate memory for sequence file %d (%s).\n", i + 1, arguments.args[i + 2]);
+	for (int file_index = 0; file_index < n; ++file_index) {
+		data[file_index] = static_cast<mplp_aux_t *>(calloc(1, sizeof(mplp_aux_t)));
+		if (!data[file_index]) {
+			fprintf(stderr, "Failed to allocate memory for sequence file %d (%s).\n",
+				file_index + 1, arguments.args[file_index + 2]);
 			return 1;
 		}
 
-		// open file
-		hFILE *hfp = hopen(arguments.args[i + 2], "r");
+		hFILE *hfp = hopen(arguments.args[file_index + 2], "r");
 		htsFormat fmt;
 
 		if (!hfp) {
-			printf("Failed to read sequence file %s (%s).\n", arguments.args[i + 2], strerror(errno));
+			printf("Failed to read sequence file %s (%s).\n", arguments.args[file_index + 2], strerror(errno));
 			return 1;
 		}
 
-		if (detect_format(hfp, arguments.args[i + 2], &fmt) < 0) {
-			printf("Failed to detect the format of sequence file %s.\n", arguments.args[i + 2]);
-			if (hclose(hfp) < 0) fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[i + 2]);
+		if (detect_format(hfp, arguments.args[file_index + 2], &fmt) < 0) {
+			printf("Failed to detect the format of sequence file %s.\n", arguments.args[file_index + 2]);
+			if (hclose(hfp) < 0) {
+				fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[file_index + 2]);
+			}
 			return 1;
 		}
 
 		if (arguments.verbose) {
 			char * description = hts_format_description(&fmt);
-			printf("Detected format for file %d: %s\n", i + 1, description ? description : "unknown");
+			printf("Detected format for file %d: %s\n", file_index + 1, description ? description : "unknown");
 			free(description);
 		}
 
-		data[i]->fp = hts_hopen(hfp, arguments.args[i + 2], "rb");
-		if (!data[i]->fp) {
-			printf("Couldn't open sequence file %s! (%s)\n", arguments.args[i + 2], strerror(errno));
-			if (hclose(hfp) < 0) fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[i + 2]);
+		data[file_index]->fp = hts_hopen(hfp, arguments.args[file_index + 2], "rb");
+		if (!data[file_index]->fp) {
+			printf("Couldn't open sequence file %s! (%s)\n", arguments.args[file_index + 2], strerror(errno));
+			if (hclose(hfp) < 0) {
+				fprintf(stderr, "Failed to close sequence file %s.\n", arguments.args[file_index + 2]);
+			}
 			return 1;
 		}
-		if (resources.thread_pool.pool && hts_set_thread_pool(data[i]->fp, &resources.thread_pool) < 0) {
-			fprintf(stderr, "Failed to enable multithreaded reading for sequence file %s.\n", arguments.args[i + 2]);
+		if (resources.thread_pool.pool &&
+			hts_set_thread_pool(data[file_index]->fp, &resources.thread_pool) < 0) {
+			fprintf(stderr, "Failed to enable multithreaded reading for sequence file %s.\n",
+				arguments.args[file_index + 2]);
 			return 1;
 		}
 
 		if (fmt.format == cram) {
 			if (!arguments.reference_path) {
 				fprintf(stderr, "CRAM sequence file %s requires a reference FASTA specified with -R or --reference.\n",
-					arguments.args[i + 2]);
+					arguments.args[file_index + 2]);
 				return 1;
 			}
-			if (hts_set_fai_filename(data[i]->fp, arguments.reference_path) < 0) {
+			if (hts_set_fai_filename(data[file_index]->fp, arguments.reference_path) < 0) {
 				fprintf(stderr, "Failed to load reference FASTA %s for CRAM sequence file %s.\n",
-					arguments.reference_path, arguments.args[i + 2]);
+					arguments.reference_path, arguments.args[file_index + 2]);
 				return 1;
 			}
 		}
 
-		if (hts_set_opt(data[i]->fp, CRAM_OPT_DECODE_MD, 0) < 0) {
-			printf("Failed to configure sequence file %s.\n", arguments.args[i + 2]);
+		if (hts_set_opt(data[file_index]->fp, CRAM_OPT_DECODE_MD, 0) < 0) {
+			printf("Failed to configure sequence file %s.\n", arguments.args[file_index + 2]);
 			return 1;
 		}
 
-		data[i]->conf = conf;
-		data[i]->h = sam_hdr_read(data[i]->fp);
-		if (!data[i]->h) {
-			printf("Failed to read the header from sequence file %s.\n", arguments.args[i + 2]);
+		data[file_index]->conf = &arguments;
+		data[file_index]->h = sam_hdr_read(data[file_index]->fp);
+		if (!data[file_index]->h) {
+			printf("Failed to read the header from sequence file %s.\n", arguments.args[file_index + 2]);
 			return 1;
 		}
-		data[i]->ref = &mp_ref;
 	}
 
-	// read first header
-	bam_hdr_t * hdr;
-	hdr = data[0]->h;
+	bam_hdr_t * hdr = data[0]->h;
 
 	// bam_mplp_auto merges records by numeric target ID, so every input
 	// must use the same reference sequence dictionary in the same order.
-	for (i = 1; i < n; ++i) {
-		bam_hdr_t * other_hdr = data[i]->h;
+	for (int file_index = 1; file_index < n; ++file_index) {
+		bam_hdr_t * other_hdr = data[file_index]->h;
 		if (other_hdr->n_targets != hdr->n_targets) {
-			printf("Sequence file %d (%s) has a reference sequence dictionary that does not match sequence file 1 (%s): different number of reference sequences.\n",
-				i + 1, arguments.args[i + 2], arguments.args[2]);
+			printf("Sequence file %d (%s) has a reference sequence dictionary that does not match "
+				"sequence file 1 (%s): different number of reference sequences.\n",
+				file_index + 1, arguments.args[file_index + 2], arguments.args[2]);
 			return 1;
 		}
 
 		for (int target = 0; target < hdr->n_targets; ++target) {
 			if (strcmp(other_hdr->target_name[target], hdr->target_name[target]) != 0 ||
 				other_hdr->target_len[target] != hdr->target_len[target]) {
-				printf("Sequence file %d (%s) has a reference sequence dictionary that does not match sequence file 1 (%s): reference sequence %d differs.\n",
-					i + 1, arguments.args[i + 2], arguments.args[2], target + 1);
+				printf("Sequence file %d (%s) has a reference sequence dictionary that does not match "
+					"sequence file 1 (%s): reference sequence %d differs.\n",
+					file_index + 1, arguments.args[file_index + 2], arguments.args[2], target + 1);
 				return 1;
 			}
 		}
@@ -470,27 +479,29 @@ int program_main(arguments arguments) {
 			continue;
 		}
 
-		char * chromosome = (char*) vcfHdr->id[BCF_DT_CTG][line->rid].key;
+		const char * chromosome = vcfHdr->id[BCF_DT_CTG][line->rid].key;
 		int vcf_tid = vcf_chr_to_bam(chromosome, hdr->target_name, hdr->n_targets);
 		if (vcf_tid < 0) {
 			if (arguments.verbose) {
 				printf("Skipping VCF record %s:%lld because the reference sequence is not present in the BAM files.\n",
-					chromosome, (long long) line->pos + 1);
+					chromosome, static_cast<long long>(line->pos) + 1);
 			}
 			continue;
 		}
 
 		vector<snp_info> & target_snps = snps_by_target[vcf_tid];
 		if (!target_snps.empty() && line->pos < target_snps.back().pos) {
-			printf("VCF records for reference sequence %s are not sorted by position: position %lld appears after position %lld.\n",
-				chromosome, (long long) line->pos + 1, (long long) target_snps.back().pos + 1);
+			printf("VCF records for reference sequence %s are not sorted by position: "
+				"position %lld appears after position %lld.\n",
+				chromosome, static_cast<long long>(line->pos) + 1,
+				static_cast<long long>(target_snps.back().pos) + 1);
 			return 1;
 		}
 
 		snp_info snp = {
 			line->pos,
-			(char) toupper((unsigned char) line->d.allele[0][0]),
-			(char) toupper((unsigned char) line->d.allele[1][0])
+			static_cast<char>(toupper(static_cast<unsigned char>(line->d.allele[0][0]))),
+			static_cast<char>(toupper(static_cast<unsigned char>(line->d.allele[1][0])))
 		};
 		target_snps.push_back(snp);
 		count++;
@@ -501,15 +512,14 @@ int program_main(arguments arguments) {
 		enum htsLogLevel previous_log_level = hts_get_log_level();
 		hts_set_log_level(HTS_LOG_OFF);
 		bcf_sr_destroy(vcfReader);
-		resources.vcf_reader = NULL;
+		resources.vcf_reader = nullptr;
 		hts_set_log_level(previous_log_level);
 		return 1;
 	}
 	bcf_sr_destroy(vcfReader);
-	resources.vcf_reader = NULL;
+	resources.vcf_reader = nullptr;
 
-	// start pileup engine
-	iter = bam_mplp_init(n, mplp_func, (void**)data);
+	iter = bam_mplp_init(n, mplp_func, reinterpret_cast<void **>(data));
 	if (!iter) {
 		fprintf(stderr, "Failed to initialize the pileup engine.\n");
 		return 1;
@@ -520,44 +530,37 @@ int program_main(arguments arguments) {
 			return 1;
 		}
 	}
-	int max_depth = arguments.max_depth;
-	bam_mplp_set_maxcnt(iter, max_depth);
+	bam_mplp_set_maxcnt(iter, arguments.max_depth);
 
 	if (arguments.verbose) {
-		printf("Max per-file depth set to %d.\n", max_depth);
+		printf("Max per-file depth set to %d.\n", arguments.max_depth);
 	}
 
 	string fname = string(arguments.args[1]);
-	if (arguments.gzipped) {
-		if (!ends_with(fname, ".gz")) {
-			fname += ".gz";
-		}
-		arguments.outFunc = gzip_output;
+	if (arguments.gzipped && !ends_with(fname, ".gz")) {
+		fname += ".gz";
 	}
-	// check if output exists
-	FILE * test_output = fopen(fname.c_str(), "r");
-	if (test_output) {
+	if (FILE * existing_output = fopen(fname.c_str(), "r")) {
 		printf("Output file %s already exists!\n", fname.c_str());
-		fclose(test_output);
+		fclose(existing_output);
 		return 1;
 	}
-	// DON'T CLOSE test_output HERE because if you are here, test_output is null
-	FILE * output_file = NULL;
+	FILE * output_file = nullptr;
+	BGZF * compressed_output = nullptr;
 	if (arguments.gzipped) {
-		arguments.gzippedPointer = bgzf_open(fname.c_str(), "w+");
-		if (!arguments.gzippedPointer) {
+		compressed_output = bgzf_open(fname.c_str(), "w+");
+		if (!compressed_output) {
 			printf("Failed to open output file %s for writing: %s\n", fname.c_str(), strerror(errno));
 			return 1;
 		}
-		if (resources.thread_pool.pool && bgzf_thread_pool(arguments.gzippedPointer,
+		if (resources.thread_pool.pool && bgzf_thread_pool(compressed_output,
 			resources.thread_pool.pool, 0) < 0) {
 			fprintf(stderr, "Failed to enable multithreaded BGZF output for %s.\n", fname.c_str());
-			bgzf_close(arguments.gzippedPointer);
+			bgzf_close(compressed_output);
 			remove(fname.c_str());
 			return 1;
 		}
 	} else {
-		// open output file
 		output_file = fopen(fname.c_str(), "w+");
 		if (!output_file) {
 			printf("Failed to open output file for writing: %s\n", strerror(errno));
@@ -569,7 +572,14 @@ int program_main(arguments arguments) {
 	auto write_output = [&](const string & text) {
 		if (output_failed) return false;
 		errno = 0;
-		if (!(arguments.outFunc)(arguments, text, output_file)) {
+		bool success;
+		if (compressed_output) {
+			success = bgzf_write(compressed_output, text.data(), text.size()) ==
+				static_cast<ssize_t>(text.size());
+		} else {
+			success = fwrite(text.data(), 1, text.size(), output_file) == text.size();
+		}
+		if (!success) {
 			output_failed = true;
 			output_error = errno;
 			return false;
@@ -578,42 +588,34 @@ int program_main(arguments arguments) {
 	};
 
 	ostringstream output;
-	// output header to file
 	output << "Chromosome,Position,Ref,Alt";
-	for (i = 0; i < n; ++i) {
-		output << ",File";
-		output << (i + 1);
-		output << "R,File";
-		output << (i + 1);
-		output << "A,File";
-		output << (i + 1);
-		output << "E,File";
-		output << (i + 1);
-		output << "D";
+	for (int file_index = 0; file_index < n; ++file_index) {
+		output << ",File" << (file_index + 1) << "R,File" << (file_index + 1)
+			<< "A,File" << (file_index + 1) << "E,File" << (file_index + 1) << "D";
 	}
 	output << "\n";
 	write_output(output.str());
 
-	// go through it
 	int tid, pos;
 	uint64_t current_count = 0;
-	float last_progress = 100.0;
+	int last_progress_percent = -1;
 
 	auto update_progress = [&]() {
 		current_count++;
-		float progress = count == 0 ? 1.0 : ((float)current_count / count);
-		if (arguments.progress && (int)(last_progress * 100) != (int)(progress * 100)) {
-			int barWidth = 70;
+		int progress_percent = count == 0 ? 100 :
+			static_cast<int>(100.0 * static_cast<double>(current_count) / static_cast<double>(count));
+		if (arguments.progress && last_progress_percent != progress_percent) {
+			const int barWidth = 70;
 			cout << "[";
-			int progress_pos = barWidth * progress;
+			int progress_pos = barWidth * progress_percent / 100;
 			for (int progress_index = 0; progress_index < barWidth; ++progress_index) {
 				if (progress_index < progress_pos) cout << "=";
 				else if (progress_index == progress_pos) cout << ">";
 				else cout << " ";
 			}
-			cout << "] " << int(progress * 100.0) << " %\r";
+			cout << "] " << progress_percent << " %\r";
 			cout.flush();
-			last_progress = progress;
+			last_progress_percent = progress_percent;
 		}
 	};
 
@@ -627,17 +629,14 @@ int program_main(arguments arguments) {
 
 	auto write_snp = [&](const snp_info & snp) {
 		vector<file_info> f_info;
+		f_info.reserve(n);
 		bool is_not_zero = false;
 		bool fails_min = false;
-		for (i = 0; i < n; ++i) {
-			file_info this_file = file_info();
-			this_file.refs = 0;
-			this_file.alts = 0;
-			this_file.errors = 0;
-			this_file.deletions = 0;
+		for (int file_index = 0; file_index < n; ++file_index) {
+			file_info this_file = {};
 			int usable_reads = 0;
-			for (int j = 0; j < n_plp[i]; ++j) {
-				const bam_pileup1_t *p = plp[i] + j;
+			for (int pileup_index = 0; pileup_index < n_plp[file_index]; ++pileup_index) {
+				const bam_pileup1_t *p = plp[file_index] + pileup_index;
 				if (p->is_refskip) continue;
 				if (!passes_base_quality(p)) continue;
 				usable_reads++;
@@ -651,8 +650,11 @@ int program_main(arguments arguments) {
 					this_file.errors++;
 				}
 			}
-			if (usable_reads < arguments.min_read_counts[i]) fails_min = true;
-			if (this_file.refs != 0 || this_file.alts != 0 || this_file.errors != 0 || this_file.deletions != 0) is_not_zero = true;
+			if (usable_reads < arguments.min_read_counts[file_index]) fails_min = true;
+			if (this_file.refs != 0 || this_file.alts != 0 ||
+				this_file.errors != 0 || this_file.deletions != 0) {
+				is_not_zero = true;
+			}
 			f_info.push_back(this_file);
 		}
 
@@ -660,8 +662,9 @@ int program_main(arguments arguments) {
 			output.str("");
 			output.clear();
 			output << hdr->target_name[tid] << "," << (snp.pos + 1) << "," << snp.ref << "," << snp.alt;
-			for (i = 0; i < n; i++) {
-				output << "," << f_info[i].refs << "," << f_info[i].alts << "," << f_info[i].errors << "," << f_info[i].deletions;
+			for (int file_index = 0; file_index < n; ++file_index) {
+				output << "," << f_info[file_index].refs << "," << f_info[file_index].alts
+					<< "," << f_info[file_index].errors << "," << f_info[file_index].deletions;
 			}
 			output << "\n";
 			write_output(output.str());
@@ -671,23 +674,20 @@ int program_main(arguments arguments) {
 	auto write_pseudo_snp = [&]() {
 		if (!arguments.pseudo_snps || ((pos + 1) % arguments.pseudo_snps) != 0) return;
 		vector<file_info> f_info;
+		f_info.reserve(n);
 		bool is_not_zero = false;
 		bool fails_min = false;
-		for (i = 0; i < n; i++) {
-			file_info this_file = file_info();
-			this_file.refs = 0;
-			this_file.alts = 0;
-			this_file.errors = 0;
-			this_file.deletions = 0;
+		for (int file_index = 0; file_index < n; ++file_index) {
+			file_info this_file = {};
 			int usable_reads = 0;
-			for (int j = 0; j < n_plp[i]; ++j) {
-				const bam_pileup1_t *p = plp[i] + j;
+			for (int pileup_index = 0; pileup_index < n_plp[file_index]; ++pileup_index) {
+				const bam_pileup1_t *p = plp[file_index] + pileup_index;
 				if (p->is_del || p->is_refskip) continue;
 				if (!passes_base_quality(p)) continue;
 				usable_reads++;
 				this_file.refs++;
 			}
-			if (usable_reads < arguments.min_read_counts[i]) fails_min = true;
+			if (usable_reads < arguments.min_read_counts[file_index]) fails_min = true;
 			if (this_file.refs != 0) is_not_zero = true;
 			f_info.push_back(this_file);
 		}
@@ -696,8 +696,8 @@ int program_main(arguments arguments) {
 			output.str("");
 			output.clear();
 			output << hdr->target_name[tid] << "," << (pos + 1) << ",.,.";
-			for (i = 0; i < n; i++) {
-				output << "," << f_info[i].refs << ",0,0,0";
+			for (int file_index = 0; file_index < n; ++file_index) {
+				output << "," << f_info[file_index].refs << ",0,0,0";
 			}
 			output << "\n";
 			write_output(output.str());
@@ -713,8 +713,8 @@ int program_main(arguments arguments) {
 		if (have_pileup && !current_pileup_is_snp) write_pseudo_snp();
 		if (output_failed) return;
 		int ret = bam_mplp_auto(iter, &tid, &pos, n_plp, plp);
-		for (i = 0; i < n; ++i) {
-			if (data[i]->read_error < -1) pileup_failed = true;
+		for (int file_index = 0; file_index < n; ++file_index) {
+			if (data[file_index]->read_error < -1) pileup_failed = true;
 		}
 		if (ret < 0) {
 			pileup_failed = true;
@@ -742,7 +742,8 @@ int program_main(arguments arguments) {
 				group_end++;
 			}
 
-			while (!pileup_finished && !output_failed && (!have_pileup || tid < vcf_tid || (tid == vcf_tid && pos < first_snp.pos))) {
+			while (!pileup_finished && !output_failed &&
+				(!have_pileup || tid < vcf_tid || (tid == vcf_tid && pos < first_snp.pos))) {
 				advance_pileup();
 			}
 
@@ -762,7 +763,7 @@ int program_main(arguments arguments) {
 	errno = 0;
 	int close_result;
 	if (arguments.gzipped) {
-		close_result = bgzf_close(arguments.gzippedPointer);
+		close_result = bgzf_close(compressed_output);
 	} else {
 		close_result = fclose(output_file);
 	}
@@ -771,10 +772,10 @@ int program_main(arguments arguments) {
 
 	if (pileup_failed || output_failed || output_close_failed) {
 		bool reported_input = false;
-		for (i = 0; i < n; ++i) {
-			if (data[i]->read_error < -1) {
+		for (int file_index = 0; file_index < n; ++file_index) {
+			if (data[file_index]->read_error < -1) {
 				fprintf(stderr, "Failed to read sequence file %d (%s): HTSlib returned error %d.\n",
-					i + 1, arguments.args[i + 2], data[i]->read_error);
+					file_index + 1, arguments.args[file_index + 2], data[file_index]->read_error);
 				reported_input = true;
 			}
 		}
@@ -797,10 +798,10 @@ int program_main(arguments arguments) {
 		return 1;
 	}
 
-	double duration = ( clock() - start ) / (double) CLOCKS_PER_SEC;
+	double duration = static_cast<double>(clock() - start) / CLOCKS_PER_SEC;
 	printf("Finished in %f seconds.\n", duration);
 
-	return 0; // added return code for successful completion 
+	return 0;
 }
 
 int main(int argc, char ** argv) {
@@ -809,21 +810,6 @@ int main(int argc, char ** argv) {
 	}
 
 	struct arguments arguments;
-
-	arguments.args = vector<char *>();
-	arguments.count_orphans = false;
-	arguments.gzipped = false;
-	arguments.ignore_overlaps = false;
-	arguments.min_base_quality = 0;
-	arguments.min_map_quality = 0;
-	arguments.min_read_counts = vector<int>();
-	arguments.max_depth = 4000;
-	arguments.outFunc = print_output;
-	arguments.progress = false;
-	arguments.pseudo_snps = 0;
-	arguments.reference_path = NULL;
-	arguments.threads = 0;
-	arguments.verbose = false;
 
 	error_t parse_result = argp_parse(&argp, argc, argv, ARGP_NO_EXIT | ARGP_NO_HELP, 0, &arguments);
 	if (parse_result != 0) {

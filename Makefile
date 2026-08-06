@@ -18,7 +18,7 @@ LDLIBS += $(HTSLIB_LDLIBS) $(ARGP_LDLIBS)
 
 all: snp-pileup
 
-snp-pileup: snp-pileup.cpp snp-pileup.h
+snp-pileup: snp-pileup.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) snp-pileup.cpp $(LDFLAGS) $(LDLIBS) -o $@
 
 test: snp-pileup
