@@ -501,7 +501,9 @@ int program_main(arguments arguments) {
 			snp_index = group_end;
 		}
 	}
-	if (have_pileup && !current_pileup_is_snp) write_pseudo_snp();
+	if (arguments.pseudo_snps) {
+		while (!pileup_finished) advance_pileup();
+	}
 
 	double duration = ( clock() - start ) / (double) CLOCKS_PER_SEC;
 	printf("Finished in %f seconds.\n", duration);
