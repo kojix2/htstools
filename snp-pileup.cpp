@@ -297,7 +297,8 @@ int program_main(arguments arguments) {
 	uint64_t count = 0;
 	while (bcf_sr_next_line(vcfReader)) {
 		bcf1_t * line = vcfReader->readers[0].buffer[0];
-		if (line->n_allele != 2 || strlen(line->d.allele[0]) != 1 || strlen(line->d.allele[1]) != 1) {
+		if (line->n_allele != 2 || strlen(line->d.allele[0]) != 1 || strlen(line->d.allele[1]) != 1 ||
+			bcf_has_variant_types(line, VCF_SNP, bcf_match_exact) <= 0) {
 			continue;
 		}
 
