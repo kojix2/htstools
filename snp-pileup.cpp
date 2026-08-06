@@ -1,6 +1,7 @@
 #include "snp-pileup.h"
 
 #include <argp.h>
+#include <cctype>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -369,7 +370,11 @@ int program_main(arguments arguments) {
 			return 1;
 		}
 
-		snp_info snp = { line->pos, line->d.allele[0][0], line->d.allele[1][0] };
+		snp_info snp = {
+			line->pos,
+			(char) toupper((unsigned char) line->d.allele[0][0]),
+			(char) toupper((unsigned char) line->d.allele[1][0])
+		};
 		target_snps.push_back(snp);
 		count++;
 	}
