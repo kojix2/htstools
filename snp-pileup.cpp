@@ -354,181 +354,150 @@ int program_main(arguments arguments) {
 	(arguments.outFunc)(arguments, output.str(), output_file);
 
 	// go through it
-	int ret;
 	int tid, pos;
-	vector<file_info> f_info = vector<file_info>();
-	bool first = true;
 	uint64_t current_count = 0;
 	float last_progress = 100.0;
-	bool have_snpped = false;
+
+	auto update_progress = [&]() {
+		current_count++;
+		float progress = count == 0 ? 1.0 : ((float)current_count / count);
+		if (arguments.progress && (int)(last_progress * 100) != (int)(progress * 100)) {
+			int barWidth = 70;
+			cout << "[";
+			int progress_pos = barWidth * progress;
+			for (int progress_index = 0; progress_index < barWidth; ++progress_index) {
+				if (progress_index < progress_pos) cout << "=";
+				else if (progress_index == progress_pos) cout << ">";
+				else cout << " ";
+			}
+			cout << "] " << int(progress * 100.0) << " %\r";
+			cout.flush();
+			last_progress = progress;
+		}
+	};
+
+	auto write_snp = [&](const snp_info & snp) {
+		vector<file_info> f_info;
+		bool is_not_zero = false;
+		bool fails_min = false;
+		for (i = 0; i < n; ++i) {
+			file_info this_file = file_info();
+			this_file.refs = 0;
+			this_file.alts = 0;
+			this_file.errors = 0;
+			this_file.deletions = 0;
+			if (n_plp[i] >= arguments.min_read_counts[i]) {
+				for (int j = 0; j < n_plp[i]; ++j) {
+					const bam_pileup1_t *p = plp[i] + j;
+					int c = p->qpos < p->b->core.l_qseq
+						? bam_get_qual(p->b)[p->qpos]
+						: 0;
+					if (c == 0 || c < arguments.min_base_quality) continue;
+					if (p->is_del) {
+						this_file.deletions++;
+					} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.ref) {
+						this_file.refs++;
+					} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.alt) {
+						this_file.alts++;
+					} else {
+						this_file.errors++;
+					}
+				}
+			} else {
+				fails_min = true;
+			}
+			if (this_file.refs != 0 || this_file.alts != 0 || this_file.errors != 0) is_not_zero = true;
+			f_info.push_back(this_file);
+		}
+
+		if (is_not_zero && !fails_min) {
+			output.str("");
+			output.clear();
+			output << hdr->target_name[tid] << "," << (snp.pos + 1) << "," << snp.ref << "," << snp.alt;
+			for (i = 0; i < n; i++) {
+				output << "," << f_info[i].refs << "," << f_info[i].alts << "," << f_info[i].errors << "," << f_info[i].deletions;
+			}
+			output << "\n";
+			(arguments.outFunc)(arguments, output.str(), output_file);
+		}
+	};
+
+	auto write_pseudo_snp = [&]() {
+		if (!arguments.pseudo_snps || ((pos + 1) % arguments.pseudo_snps) != 0) return;
+		vector<file_info> f_info;
+		bool is_not_zero = false;
+		bool fails_min = false;
+		for (i = 0; i < n; i++) {
+			file_info this_file = file_info();
+			this_file.refs = 0;
+			this_file.alts = 0;
+			this_file.errors = 0;
+			this_file.deletions = 0;
+			if (n_plp[i] >= arguments.min_read_counts[i]) {
+				for (int j = 0; j < n_plp[i]; ++j) {
+					const bam_pileup1_t *p = plp[i] + j;
+					int c = p->qpos < p->b->core.l_qseq
+						? bam_get_qual(p->b)[p->qpos]
+						: 0;
+					if (c == 0 || c < arguments.min_base_quality) continue;
+					this_file.refs++;
+				}
+			} else {
+				fails_min = true;
+			}
+			if (this_file.refs != 0) is_not_zero = true;
+			f_info.push_back(this_file);
+		}
+
+		if (is_not_zero && !fails_min) {
+			output.str("");
+			output.clear();
+			output << hdr->target_name[tid] << "," << (pos + 1) << ",.,.";
+			for (i = 0; i < n; i++) {
+				output << "," << f_info[i].refs << ",0,0,0";
+			}
+			output << "\n";
+			(arguments.outFunc)(arguments, output.str(), output_file);
+		}
+	};
+
+	bool have_pileup = false;
+	bool pileup_finished = false;
+	bool current_pileup_is_snp = false;
+	auto advance_pileup = [&]() {
+		if (have_pileup && !current_pileup_is_snp) write_pseudo_snp();
+		int ret = bam_mplp_auto(iter, &tid, &pos, n_plp, plp);
+		if (ret <= 0) {
+			have_pileup = false;
+			pileup_finished = true;
+			return;
+		}
+		have_pileup = true;
+		current_pileup_is_snp = false;
+	};
+
 	for (int vcf_tid = 0; vcf_tid < hdr->n_targets; ++vcf_tid) {
-		for (size_t snp_index = 0; snp_index < snps_by_target[vcf_tid].size(); ++snp_index) {
-			const snp_info &snp = snps_by_target[vcf_tid][snp_index];
-			current_count++;
+		for (size_t snp_index = 0; snp_index < snps_by_target[vcf_tid].size();) {
+			const snp_info & first_snp = snps_by_target[vcf_tid][snp_index];
+			size_t group_end = snp_index + 1;
+			while (group_end < snps_by_target[vcf_tid].size() && snps_by_target[vcf_tid][group_end].pos == first_snp.pos) {
+				group_end++;
+			}
 
-			float progress = count == 0 ? 1.0 : ((float)current_count / count);
-			if (arguments.progress && (int)(last_progress * 100) != (int)(progress * 100)) {
-				int barWidth = 70;
+			while (!pileup_finished && (!have_pileup || tid < vcf_tid || (tid == vcf_tid && pos < first_snp.pos))) {
+				advance_pileup();
+			}
 
-				cout << "[";
-				int progress_pos = barWidth * progress;
-				for (int progress_index = 0; progress_index < barWidth; ++progress_index) {
-					if (progress_index < progress_pos)
-						cout << "=";
-					else if (progress_index == progress_pos)
-						cout << ">";
-					else
-						cout << " ";
-				}
-				cout << "] " << int(progress * 100.0) << " %\r";
-				cout.flush();
-
-				last_progress = progress;
+			bool pileup_matches = have_pileup && tid == vcf_tid && pos == first_snp.pos;
+			for (size_t record = snp_index; record < group_end; ++record) {
+				update_progress();
+				if (pileup_matches) write_snp(snps_by_target[vcf_tid][record]);
 			}
-			if (!first && tid > vcf_tid) {
-				continue;
-			}
-			if (!first && tid == vcf_tid && snp.pos < pos) {
-				continue;
-			}
-			while ((ret = bam_mplp_auto(iter, &tid, &pos, n_plp, plp)) > 0) {
-				if (first) {
-					first = false;
-				}
-				// printf("position %d, chr %s, n_plp %d, file %d\n", pos + 1, hdr->target_name[tid], n_plp[i], i);
-				have_snpped = false;
-				if (vcf_tid > tid) {
-					// snp's tid comes after where I am at
-					// skip ahead
-					continue;
-				}
-				if (tid == vcf_tid && pos == snp.pos) {
-					// we found what we're looking for!
-					// output it to the file
-					bool is_not_zero = false;
-					bool fails_min = false;
-					for (i = 0; i < n; ++i) {
-						// this is once for each file
-						file_info this_file = file_info();
-						this_file.refs = 0;
-						this_file.alts = 0;
-						this_file.errors = 0;
-						this_file.deletions = 0;
-						if (n_plp[i] >= arguments.min_read_counts[i]) {
-							for (int j = 0; j < n_plp[i]; ++j) {
-								const bam_pileup1_t *p = plp[i] + j;
-								int c = p->qpos < p->b->core.l_qseq
-											? bam_get_qual(p->b)[p->qpos]
-											: 0;
-								if (c == 0) {
-									continue; // no
-								}
-								if (c < arguments.min_base_quality) {
-									continue; // skip anything with quality below threshold
-								}
-								// this is once for each nucleotide
-								if (p->is_del) {
-									this_file.deletions++;
-								} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.ref) {
-									this_file.refs++;
-								} else if (seq_nt16_str[bam_seqi(bam_get_seq(p->b), p->qpos)] == snp.alt) {
-									this_file.alts++;
-								} else {
-									this_file.errors++;
-								}
-							}
-						} else {
-							fails_min = true;
-						}
-						if (this_file.refs != 0 || this_file.alts != 0 || this_file.errors != 0) {
-							is_not_zero = true;
-						}
-						f_info.push_back(this_file);
-					}
-					if (is_not_zero && !fails_min) {
-						output.str("");
-						output.clear();
-						output << hdr->target_name[tid];
-						output << ",";
-						output << (snp.pos + 1);
-						output << ",";
-						output << snp.ref;
-						output << ",";
-						output << snp.alt;
-						for (i = 0; i < n; i++) {
-							output << ",";
-							output << f_info[i].refs;
-							output << ",";
-							output << f_info[i].alts;
-							output << ",";
-							output << f_info[i].errors;
-							output << ",";
-							output << f_info[i].deletions;
-						}
-						output << "\n";
-						(arguments.outFunc)(arguments, output.str(), output_file);
-					}
-					f_info.clear();
-					have_snpped = true;
-					break;
-				}
-				if (arguments.pseudo_snps && !have_snpped && (((pos + 1) % arguments.pseudo_snps) == 0)) {
-					bool is_not_zero = false;
-					bool fails_min = false;
-					for (i = 0; i < n; i++) {
-						file_info this_file = file_info();
-						this_file.refs = 0;
-						this_file.alts = 0;
-						this_file.errors = 0;
-						this_file.deletions = 0;
-						if (n_plp[i] >= arguments.min_read_counts[i]) {
-							for (int j = 0; j < n_plp[i]; ++j) {
-								const bam_pileup1_t *p = plp[i] + j;
-								int c = p->qpos < p->b->core.l_qseq
-											? bam_get_qual(p->b)[p->qpos]
-											: 0;
-								if (c == 0) {
-									continue; // no
-								}
-								if (c < arguments.min_base_quality) {
-									continue; // skip anything with quality below threshold
-								}
-								this_file.refs++;
-							}
-						} else {
-							fails_min = true;
-						}
-						if (this_file.refs != 0) {
-							is_not_zero = true;
-						}
-						f_info.push_back(this_file);
-					}
-					// add a pseudo snp!
-					if (is_not_zero && !fails_min) {
-						output.str("");
-						output.clear();
-						output << hdr->target_name[tid];
-						output << ",";
-						output << (pos + 1);
-						output << ",.,.";
-						for (i = 0; i < n; i++) {
-							output << ",";
-							output << f_info[i].refs;
-							output << ",0,0,0";
-						}
-						output << "\n";
-						(arguments.outFunc)(arguments, output.str(), output_file);
-					}
-					f_info.clear();
-				}
-				if (tid > vcf_tid || (tid == vcf_tid && pos > snp.pos)) {
-					// we missed it, go to the next one
-					// printf("i'm at %d, vcf is at %d\n", tid, vcf_tid);
-					break;
-				}
-			}
+			if (pileup_matches) current_pileup_is_snp = true;
+			snp_index = group_end;
 		}
 	}
+	if (have_pileup && !current_pileup_is_snp) write_pseudo_snp();
 
 	double duration = ( clock() - start ) / (double) CLOCKS_PER_SEC;
 	printf("Finished in %f seconds.\n", duration);
