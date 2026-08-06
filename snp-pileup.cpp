@@ -322,6 +322,15 @@ int program_main(arguments arguments) {
 		target_snps.push_back(snp);
 		count++;
 	}
+	if (vcfReader->errnum) {
+		fprintf(stderr, "Failed while reading VCF file %s: %s\n",
+			arguments.args[0], bcf_sr_strerror(vcfReader->errnum));
+		enum htsLogLevel previous_log_level = hts_get_log_level();
+		hts_set_log_level(HTS_LOG_OFF);
+		bcf_sr_destroy(vcfReader);
+		hts_set_log_level(previous_log_level);
+		return 1;
+	}
 	bcf_sr_destroy(vcfReader);
 
 	// start pileup engine
