@@ -46,7 +46,7 @@ struct arguments {
 	bool progress;
 	int pseudo_snps;
 	bool verbose;
-	void (*outFunc)(arguments, string, FILE *);
+	bool (*outFunc)(const arguments &, const string &, FILE *);
 };
 
 struct file_info {

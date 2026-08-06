@@ -189,15 +189,13 @@ struct snp_info {
 	char alt;
 };
 
-void print_output(arguments arguments, string str, FILE * fp) {
-	fputs(str.c_str(), fp);
+bool print_output(const arguments &, const string & str, FILE * fp) {
+	return fwrite(str.data(), 1, str.size(), fp) == str.size();
 }
 
-void gzip_output(arguments arguments, string str, FILE * fp) {
-    if (bgzf_write(arguments.gzippedPointer, str.c_str(), str.length()) < 0) {
-		printf("failed to write to file, terminating.\n");
-		exit(1);
-	}
+bool gzip_output(const arguments & arguments, const string & str, FILE *) {
+	ssize_t written = bgzf_write(arguments.gzippedPointer, str.data(), str.size());
+	return written == (ssize_t) str.size();
 }
 
 inline bool ends_with(std::string const & value, std::string const & ending) {
@@ -368,6 +366,18 @@ int program_main(arguments arguments) {
 			return 1;
 		}
 	}
+	bool output_failed = false;
+	int output_error = 0;
+	auto write_output = [&](const string & text) {
+		if (output_failed) return false;
+		errno = 0;
+		if (!(arguments.outFunc)(arguments, text, output_file)) {
+			output_failed = true;
+			output_error = errno;
+			return false;
+		}
+		return true;
+	};
 
 	ostringstream output;
 	// output header to file
@@ -384,7 +394,7 @@ int program_main(arguments arguments) {
 		output << "D";
 	}
 	output << "\n";
-	(arguments.outFunc)(arguments, output.str(), output_file);
+	write_output(output.str());
 
 	// go through it
 	int tid, pos;
@@ -456,7 +466,7 @@ int program_main(arguments arguments) {
 				output << "," << f_info[i].refs << "," << f_info[i].alts << "," << f_info[i].errors << "," << f_info[i].deletions;
 			}
 			output << "\n";
-			(arguments.outFunc)(arguments, output.str(), output_file);
+			write_output(output.str());
 		}
 	};
 
@@ -492,7 +502,7 @@ int program_main(arguments arguments) {
 				output << "," << f_info[i].refs << ",0,0,0";
 			}
 			output << "\n";
-			(arguments.outFunc)(arguments, output.str(), output_file);
+			write_output(output.str());
 		}
 	};
 
@@ -503,6 +513,7 @@ int program_main(arguments arguments) {
 	bool current_pileup_is_snp = false;
 	auto advance_pileup = [&]() {
 		if (have_pileup && !current_pileup_is_snp) write_pseudo_snp();
+		if (output_failed) return;
 		int ret = bam_mplp_auto(iter, &tid, &pos, n_plp, plp);
 		for (i = 0; i < n; ++i) {
 			if (data[i]->read_error < -1) pileup_failed = true;
@@ -525,20 +536,20 @@ int program_main(arguments arguments) {
 		current_pileup_is_snp = false;
 	};
 
-	for (int vcf_tid = 0; vcf_tid < hdr->n_targets; ++vcf_tid) {
-		for (size_t snp_index = 0; snp_index < snps_by_target[vcf_tid].size();) {
+	for (int vcf_tid = 0; vcf_tid < hdr->n_targets && !output_failed; ++vcf_tid) {
+		for (size_t snp_index = 0; snp_index < snps_by_target[vcf_tid].size() && !output_failed;) {
 			const snp_info & first_snp = snps_by_target[vcf_tid][snp_index];
 			size_t group_end = snp_index + 1;
 			while (group_end < snps_by_target[vcf_tid].size() && snps_by_target[vcf_tid][group_end].pos == first_snp.pos) {
 				group_end++;
 			}
 
-			while (!pileup_finished && (!have_pileup || tid < vcf_tid || (tid == vcf_tid && pos < first_snp.pos))) {
+			while (!pileup_finished && !output_failed && (!have_pileup || tid < vcf_tid || (tid == vcf_tid && pos < first_snp.pos))) {
 				advance_pileup();
 			}
 
 			bool pileup_matches = have_pileup && tid == vcf_tid && pos == first_snp.pos;
-			for (size_t record = snp_index; record < group_end; ++record) {
+			for (size_t record = snp_index; record < group_end && !output_failed; ++record) {
 				update_progress();
 				if (pileup_matches) write_snp(snps_by_target[vcf_tid][record]);
 			}
@@ -546,17 +557,21 @@ int program_main(arguments arguments) {
 			snp_index = group_end;
 		}
 	}
-	if (arguments.pseudo_snps) {
-		while (!pileup_finished) advance_pileup();
+	if (arguments.pseudo_snps && !output_failed) {
+		while (!pileup_finished && !output_failed) advance_pileup();
 	}
 
+	errno = 0;
+	int close_result;
 	if (arguments.gzipped) {
-		bgzf_close(arguments.gzippedPointer);
+		close_result = bgzf_close(arguments.gzippedPointer);
 	} else {
-		fclose(output_file);
+		close_result = fclose(output_file);
 	}
+	bool output_close_failed = close_result != 0;
+	int output_close_error = errno;
 
-	if (pileup_failed) {
+	if (pileup_failed || output_failed || output_close_failed) {
 		bool reported_input = false;
 		for (i = 0; i < n; ++i) {
 			if (data[i]->read_error < -1) {
@@ -566,7 +581,15 @@ int program_main(arguments arguments) {
 			}
 		}
 		if (!reported_input) {
-			fprintf(stderr, "Failed while generating the pileup: HTSlib returned error %d.\n", pileup_error);
+			if (pileup_failed) fprintf(stderr, "Failed while generating the pileup: HTSlib returned error %d.\n", pileup_error);
+		}
+		if (output_failed) {
+			fprintf(stderr, "Failed to write output file %s%s%s.\n", fname.c_str(),
+				output_error ? ": " : "", output_error ? strerror(output_error) : "");
+		}
+		if (output_close_failed) {
+			fprintf(stderr, "Failed to finish output file %s%s%s.\n", fname.c_str(),
+				output_close_error ? ": " : "", output_close_error ? strerror(output_close_error) : "");
 		}
 		if (remove(fname.c_str()) != 0) {
 			fprintf(stderr, "Failed to remove incomplete output file %s: %s\n", fname.c_str(), strerror(errno));
