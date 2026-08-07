@@ -16,14 +16,23 @@ LDLIBS += $(HTSLIB_LDLIBS) $(ARGP_LDLIBS)
 
 .PHONY: all clean test
 
-all: snp-pileup
+TOOLS = snp-pileup dnafrags ppflag-fixer
+
+all: $(TOOLS)
 
 snp-pileup: snp-pileup.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) snp-pileup.cpp $(LDFLAGS) $(LDLIBS) -o $@
 
-test: snp-pileup
+dnafrags: dnafrags.cpp dnafrags.h
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) dnafrags.cpp $(LDFLAGS) $(LDLIBS) -o $@
+
+ppflag-fixer: ppflag-fixer.cpp ppflag-fixer.h
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) ppflag-fixer.cpp $(LDFLAGS) $(LDLIBS) -o $@
+
+test: $(TOOLS)
 	sh ./tests/run-tests.sh ./snp-pileup
+	sh ./tests/run-other-tools-tests.sh ./dnafrags ./ppflag-fixer
 
 clean:
-	rm -f snp-pileup
-	rm -rf snp-pileup.dSYM
+	rm -f $(TOOLS)
+	rm -rf $(addsuffix .dSYM,$(TOOLS))

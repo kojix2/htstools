@@ -37,7 +37,7 @@ using namespace std;
 
 struct arguments {
 	vector<char*> args;
-	uint64_t max_tlen;
+	int64_t max_tlen;
 	bool progress;
 };
 

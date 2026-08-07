@@ -52,11 +52,11 @@ struct arguments {
 	int bin_size;
 	bool silent;
 	char * output;
-	void (*outFunc)(arguments, FILE *, map<uint64_t, position_info>, vector<uint64_t>, bam_hdr_t *, int32_t);
+	bool (*outFunc)(const arguments &, FILE *, const map<uint64_t, position_info> &, vector<uint64_t>, bam_hdr_t *, int32_t);
 };
 
-void flushOut(arguments arguments, FILE * output_file, map<uint64_t, position_info> positions, vector<uint64_t> position_keys, bam_hdr_t *hdr, int32_t current_chromosome);
+bool flushOut(const arguments & arguments, FILE * output_file, const map<uint64_t, position_info> & positions, vector<uint64_t> position_keys, bam_hdr_t *hdr, int32_t current_chromosome);
 double calcMedian(vector<uint64_t> lengths);
-int program_main(arguments arguments);
+int program_main(const arguments & arguments);
 
 #endif
